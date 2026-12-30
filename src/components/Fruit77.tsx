@@ -7,6 +7,8 @@ import { CoinEmblem3D } from './CoinEmblem3D.tsx';
 import { FoodItemArt, FOOD_IMAGE_MAP, RealisticPokerChip, PokerChipVariant } from './GameArtwork.tsx';
 import fruit77StageBg from '../assets/images/fruit77_stage_clean_1795043660307.jpg';
 import { useAppI18n } from '../utils/i18n.tsx';
+import { createFruitBgmController, FruitBgmController } from '../utils/fruitBgmPlayer.ts';
+import { GameResultSheet, GameResultSheetData, GameResultSheetTheme } from './GameResultSheet.tsx';
 
 interface Fruit77Props {
   onClose: () => void;
@@ -281,6 +283,21 @@ const Fruit77BetCard: React.FC<Fruit77BetCardProps> = React.memo(({
   );
 });
 
+const FRUIT77_RESULT_THEME: GameResultSheetTheme = {
+  shellClassName: 'bg-gradient-to-b from-[#531747] via-[#340E3B] to-[#170928] border-t border-amber-300/45',
+  headerClassName: 'bg-gradient-to-r from-[#6E1E59] via-[#942B6E] to-[#6E1E59]',
+  headerCountdownClassName: 'absolute left-4 text-xs font-bold text-amber-100/90 tabular-nums',
+  iconWellClassName: 'w-16 h-16 rounded-2xl bg-[radial-gradient(circle_at_50%_40%,#3D123D_0%,#16051A_85%)] border border-amber-300/45 shadow-xl flex items-center justify-center p-1',
+  dividerLineClassName: 'bg-amber-200/20',
+  dividerTextClassName: 'text-amber-100/80',
+  emptyTextClassName: 'text-amber-100/65',
+  avatarBgClassName: 'bg-[#2A092B]',
+  rank1RibbonClassName: 'bg-[#FACC15] text-[#451A03]',
+  zIndexClassName: 'z-[100]',
+};
+
+const renderFruit77Coin = (sizeClassName: string) => <CoinEmblem3D className={sizeClassName} />;
+
 function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPerformanceMode = false }: Fruit77Props) {
   const { dir } = useAppI18n();
   const [balance, setBalance] = useState<number>(() => getUnifiedBalance(currentUser));
@@ -311,14 +328,14 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
   const spinRafRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
-  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgmControllerRef = useRef<FruitBgmController | null>(null);
   const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const syncIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const currentRotationRef = useRef<number>(0);
   const spinSoundIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const spinEndTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const popupTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const resultIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const resultCloseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const extraAudioTimeoutsRef = useRef<NodeJS.Timeout[]>([]);
   const isMountedRef = useRef<boolean>(true);
   const isClosedRef = useRef<boolean>(false);
@@ -327,6 +344,28 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
   const betBatchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTapAudioCtxTimeRef = useRef<number>(0);
   const tapToneStepRef = useRef<number>(0);
+
+  const ensureAudioCtx = useCallback((): AudioContext | null => {
+    if (!isMountedRef.current || isClosedRef.current) return null;
+    try {
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return null;
+        const ctx = new AudioCtx();
+        const master = ctx.createGain();
+        master.gain.setValueAtTime(1, ctx.currentTime);
+        master.connect(ctx.destination);
+        audioCtxRef.current = ctx;
+        masterGainRef.current = master;
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      return audioCtxRef.current;
+    } catch {
+      return null;
+    }
+  }, []);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -337,71 +376,29 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
   }, [soundEnabled]);
 
   useEffect(() => {
-    musicEnabledRef.current = musicEnabled;
-    let effectActive = true;
-
-    if (!bgmAudioRef.current) {
-      const audio = new Audio('/audio/fruit_bgm.mp3');
-      audio.loop = true;
-      audio.preload = 'auto';
-      audio.volume = isSpinningRef.current ? 0.18 : 0.36;
-      bgmAudioRef.current = audio;
-    }
-
-    const audio = bgmAudioRef.current;
-    let unlockHandler: (() => void) | null = null;
-
-    const cleanupUnlock = () => {
-      if (unlockHandler) {
-        window.removeEventListener('pointerdown', unlockHandler, true);
-        window.removeEventListener('touchstart', unlockHandler, true);
-        window.removeEventListener('click', unlockHandler, true);
-        unlockHandler = null;
+    const ctrl = createFruitBgmController({
+      getAudioContext: ensureAudioCtx,
+      idleVolume: 0.36,
+      duckedVolume: 0.18,
+    });
+    bgmControllerRef.current = ctrl;
+    ctrl.setEnabled(musicEnabledRef.current);
+    ctrl.setDucked(isSpinningRef.current);
+    return () => {
+      ctrl.dispose();
+      if (bgmControllerRef.current === ctrl) {
+        bgmControllerRef.current = null;
       }
     };
+  }, [ensureAudioCtx]);
 
-    if (musicEnabled) {
-      const tryPlay = () => {
-        if (!effectActive || !musicEnabledRef.current || isClosedRef.current || !bgmAudioRef.current) {
-          return;
-        }
-        bgmAudioRef.current
-          .play()
-          .then(() => {
-            cleanupUnlock();
-          })
-          .catch(() => {
-            if (!unlockHandler && effectActive && !isClosedRef.current) {
-              unlockHandler = () => {
-                if (effectActive && musicEnabledRef.current && !isClosedRef.current && bgmAudioRef.current) {
-                  bgmAudioRef.current.play().then(cleanupUnlock).catch(() => {});
-                }
-              };
-              window.addEventListener('pointerdown', unlockHandler, { capture: true, passive: true });
-              window.addEventListener('touchstart', unlockHandler, { capture: true, passive: true });
-              window.addEventListener('click', unlockHandler, { capture: true, passive: true });
-            }
-          });
-      };
-
-      tryPlay();
-    } else {
-      cleanupUnlock();
-      try {
-        audio.pause();
-      } catch {}
-    }
-
-    return () => {
-      effectActive = false;
-      cleanupUnlock();
-    };
+  useEffect(() => {
+    musicEnabledRef.current = musicEnabled;
+    bgmControllerRef.current?.setEnabled(musicEnabled);
   }, [musicEnabled]);
 
   useEffect(() => {
-    if (bgmAudioRef.current) {
-      bgmAudioRef.current.volume = isSpinning ? 0.18 : 0.36;
-    }
+    bgmControllerRef.current?.setDucked(isSpinning);
   }, [isSpinning]);
 
   const [timer, setTimer] = useState(14);
@@ -532,24 +529,13 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
   }, [currentUser?.id]);
 
   const [showResultPopup, setShowResultPopup] = useState<boolean>(false);
-  const [resultPopupData, setResultPopupData] = useState<{
-    round: number;
-    winningSegment: Segment;
-    myBetStatus: 'no_bet' | 'win' | 'lose';
-    myWinAmount: number;
-    myTotalBet: number;
-    countdown: number;
-    podium: Array<{
-      rank: 1 | 2 | 3;
-      userId: string;
-      name: string;
-      initials: string;
-      avatar?: string;
-      totalBet: number;
-      winAmount: number;
-      isSelf: boolean;
-    }>;
-  } | null>(null);
+  const [resultWinningType, setResultWinningType] = useState<Segment['type']>('watermelon');
+  const [resultPopupData, setResultPopupData] = useState<GameResultSheetData | null>(null);
+  const closeResultPopup = useCallback(() => setShowResultPopup(false), []);
+  const renderWinningResultIcon = useCallback(
+    () => <FoodItemArt id={resultWinningType} className="w-full h-full" />,
+    [resultWinningType]
+  );
 
   const flushBalanceSync = useCallback(() => {
     if (balanceSyncTimerRef.current) {
@@ -701,9 +687,9 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
       clearTimeout(popupTimeoutRef.current);
       popupTimeoutRef.current = null;
     }
-    if (resultIntervalRef.current) {
-      clearInterval(resultIntervalRef.current);
-      resultIntervalRef.current = null;
+    if (resultCloseTimeoutRef.current) {
+      clearTimeout(resultCloseTimeoutRef.current);
+      resultCloseTimeoutRef.current = null;
     }
     if (timerIntervalRef.current) {
       clearInterval(timerIntervalRef.current);
@@ -727,13 +713,9 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
     }
     extraAudioTimeoutsRef.current.forEach(t => clearTimeout(t));
     extraAudioTimeoutsRef.current = [];
-    if (bgmAudioRef.current) {
-      try {
-        bgmAudioRef.current.pause();
-        bgmAudioRef.current.currentTime = 0;
-        bgmAudioRef.current.src = '';
-      } catch {}
-      bgmAudioRef.current = null;
+    if (bgmControllerRef.current) {
+      bgmControllerRef.current.dispose();
+      bgmControllerRef.current = null;
     }
     try {
       if (masterGainRef.current && audioCtxRef.current) {
@@ -830,13 +812,17 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
             cancelAnimationFrame(spinRafRef.current);
             spinRafRef.current = null;
           }
+          if (popupTimeoutRef.current) {
+            clearTimeout(popupTimeoutRef.current);
+            popupTimeoutRef.current = null;
+          }
+          if (resultCloseTimeoutRef.current) {
+            clearTimeout(resultCloseTimeoutRef.current);
+            resultCloseTimeoutRef.current = null;
+          }
           setIsSpinning(false);
           isSpinningRef.current = false;
           setShowResultPopup(false);
-          if (resultIntervalRef.current) {
-            clearInterval(resultIntervalRef.current);
-            resultIntervalRef.current = null;
-          }
           if (winSpotlightRef.current) {
             winSpotlightRef.current.style.opacity = '0';
           }
@@ -859,7 +845,7 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
           lastSpunEpochRef.current = currentEpoch;
           isSpinningRef.current = true;
           setIsSpinning(true);
-          triggerSpin(currentEpoch);
+          triggerSpin(currentEpoch, cycleMs >= BETTING_MS + 3200);
         }
       }
     }, 250);
@@ -875,20 +861,8 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
   const playSound = (freq: number, dur: number, type: OscillatorType = 'sine', staggerMultiTap = false) => {
     if (!soundEnabledRef.current || !isMountedRef.current || isClosedRef.current) return;
     try {
-      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        const master = ctx.createGain();
-        master.gain.setValueAtTime(1, ctx.currentTime);
-        master.connect(ctx.destination);
-        audioCtxRef.current = ctx;
-        masterGainRef.current = master;
-      }
-      const ctx = audioCtxRef.current;
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
+      const ctx = ensureAudioCtx();
+      if (!ctx) return;
       let startAt = ctx.currentTime;
       if (staggerMultiTap) {
         if (startAt <= lastTapAudioCtxTimeRef.current + 0.022) {
@@ -912,7 +886,7 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
     } catch {}
   };
 
-  const triggerSpin = async (epoch: number) => {
+  const triggerSpin = async (epoch: number, skipAnimation = false) => {
     if (!isMountedRef.current || isClosedRef.current) return;
     flushPendingBetBatch();
     if (inFlightBetsRef.current.size > 0) {
@@ -1012,7 +986,7 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
     extraAudioTimeoutsRef.current.forEach(t => clearTimeout(t));
     extraAudioTimeoutsRef.current = [];
 
-    const finishWheelSpin = () => {
+    const finishWheelSpin = async (immediatePopup = false) => {
       if (!isMountedRef.current || isClosedRef.current) return;
       if (winSpotlightRef.current) {
         winSpotlightRef.current.style.opacity = '1';
@@ -1102,77 +1076,80 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
         }));
       };
 
+      await syncFruitEpochBets(epoch);
+      if (!isMountedRef.current || isClosedRef.current) return;
+
       const podium = buildFruit77Podium();
       const currentRound = getRoundNumberForEpoch(epoch);
 
       playSound(640, 0.06, 'sine');
 
-      const arabicNames = {
-        watermelon: 'البطيخ',
-        mango: 'المانجو',
-        '77': '77 الملكية'
-      };
-      showToast(`النتيجة: ${arabicNames[resultSegment.type]}`, 'info', 2000);
-
-      if (resultIntervalRef.current) {
-        clearInterval(resultIntervalRef.current);
-        resultIntervalRef.current = null;
+      if (!immediatePopup) {
+        const arabicNames = {
+          watermelon: 'البطيخ',
+          mango: 'المانجو',
+          '77': '77 الملكية'
+        };
+        showToast(`النتيجة: ${arabicNames[resultSegment.type]}`, 'info', 1400);
       }
 
-      popupTimeoutRef.current = setTimeout(() => {
+      if (resultCloseTimeoutRef.current) {
+        clearTimeout(resultCloseTimeoutRef.current);
+        resultCloseTimeoutRef.current = null;
+      }
+
+      const openSheetNow = () => {
         if (!isMountedRef.current || isClosedRef.current) return;
-        const overlayDurationMs = Math.min(4000, Math.max(1200, EPOCH_MS - (Date.now() % EPOCH_MS) - 180));
+        if ((Date.now() % EPOCH_MS) < BETTING_MS) return;
+        const remainingInEpoch = EPOCH_MS - (Date.now() % EPOCH_MS);
+        if (remainingInEpoch < 950) return;
+
+        const overlayDurationMs = Math.min(4000, Math.max(950, remainingInEpoch - 200));
         const overlayShownAt = Date.now();
 
+        setToastMessage(null);
+        setResultWinningType(resultSegment.type);
         setResultPopupData({
           round: currentRound,
-          winningSegment: resultSegment,
-          myBetStatus: myBetStatus as any,
+          shownAt: overlayShownAt,
+          durationMs: overlayDurationMs,
+          myBetStatus: myBetStatus as 'no_bet' | 'win' | 'lose',
           myWinAmount: winAmount,
           myTotalBet,
-          countdown: Math.max(1, Math.ceil(overlayDurationMs / 1000)),
-          podium
+          podium,
         });
         setShowResultPopup(true);
 
-        syncFruitEpochBets(epoch).then(() => {
-          if (!isMountedRef.current || isClosedRef.current) return;
-          const freshPodium = buildFruit77Podium();
-          setResultPopupData((prev) => {
-            if (!prev || prev.round !== currentRound) return prev;
-            const same =
-              prev.podium.length === freshPodium.length &&
-              prev.podium.every((p, idx) => p.userId === freshPodium[idx]?.userId && p.winAmount === freshPodium[idx]?.winAmount);
-            return same ? prev : { ...prev, podium: freshPodium };
-          });
-        });
-
-        resultIntervalRef.current = setInterval(() => {
-          if (!isMountedRef.current || isClosedRef.current) return;
-          const cycleNow = Date.now() % EPOCH_MS;
-          const elapsed = Date.now() - overlayShownAt;
-          if (cycleNow < BETTING_MS || elapsed >= overlayDurationMs) {
-            if (resultIntervalRef.current) {
-              clearInterval(resultIntervalRef.current);
-              resultIntervalRef.current = null;
-            }
+        resultCloseTimeoutRef.current = setTimeout(() => {
+          resultCloseTimeoutRef.current = null;
+          if (isMountedRef.current && !isClosedRef.current) {
             setShowResultPopup(false);
-            return;
           }
-          const nextSec = Math.max(1, Math.ceil((overlayDurationMs - elapsed) / 1000));
-          setResultPopupData((prev) => (prev && prev.countdown !== nextSec ? { ...prev, countdown: nextSec } : prev));
-        }, 250);
+        }, overlayDurationMs);
 
         if (winAmount > 0) {
-          showToast(`فزت بمبلغ +${winAmount.toLocaleString()} عملة`, 'win', 3200);
           playSound(resultSegment.type === '77' ? 880 : 740, 0.22, 'triangle');
         } else if (myTotalBet > 0) {
           playSound(240, 0.16, 'sine');
         } else {
           playSound(480, 0.06, 'sine');
         }
-      }, 650);
+      };
+
+      if (immediatePopup) {
+        openSheetNow();
+      } else {
+        popupTimeoutRef.current = setTimeout(openSheetNow, 650);
+      }
     };
+
+    if (skipAnimation) {
+      if (wheelSpinRef.current) {
+        wheelSpinRef.current.style.transform = `rotate3d(0, 0, 1, ${targetRotation.toFixed(3)}deg)`;
+      }
+      await finishWheelSpin(true);
+      return;
+    }
 
     // Single pure-DOM requestAnimationFrame loop: ZERO React re-renders during the spin!
     const SPIN_DURATION_MS = 3600;
@@ -1204,7 +1181,7 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
         spinRafRef.current = requestAnimationFrame(stepFrame);
       } else {
         spinRafRef.current = null;
-        finishWheelSpin();
+        void finishWheelSpin(false);
       }
     };
 
@@ -1213,6 +1190,7 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
 
   const handlePlaceBet = useCallback((type: 'watermelon' | '77' | 'mango') => {
     if (isSpinningRef.current) return;
+    bgmControllerRef.current?.nudgeResume();
 
     const currentBets = myBetsRef.current;
     const chip = selectedChipRef.current;
@@ -1248,6 +1226,7 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
 
   const repeatLastBet = () => {
     if (isSpinningRef.current || !lastBets) return;
+    bgmControllerRef.current?.nudgeResume();
     const requiredCost = lastBets.watermelon + lastBets['77'] + lastBets.mango;
     if (requiredCost === 0) return;
 
@@ -1336,141 +1315,16 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
         </div>
         <div className="absolute top-0 inset-x-12 h-[2px] bg-gradient-to-r from-transparent via-amber-200 to-transparent pointer-events-none z-20" />
 
-        {/* End-of-Round Winner & Top 3 Podium Overlay (Pure GPU slide-up, zero Framer jitter) */}
-        {showResultPopup && resultPopupData && (
-          <div
-            onClick={() => setShowResultPopup(false)}
-            style={{
-              backfaceVisibility: 'hidden',
-              WebkitBackfaceVisibility: 'hidden',
-              animation: 'f77-sheet-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both',
-            }}
-            className="absolute inset-x-0 bottom-0 h-[70%] z-[100] bg-gradient-to-b from-[#531747] via-[#340E3B] to-[#170928] rounded-t-[26px] border-t border-amber-300/45 shadow-[0_-14px_32px_rgba(10,6,24,0.82)] flex flex-col justify-between overflow-hidden cursor-pointer"
-          >
-              {/* Header Bar */}
-              <div className="relative px-4 py-2 bg-gradient-to-r from-[#6E1E59] via-[#942B6E] to-[#6E1E59] flex items-center justify-center shrink-0">
-                <span className="text-xs font-black text-white">
-                  الجولة <span className="text-[#FDE047] tabular-nums">{resultPopupData.round}</span> من اليوم
-                </span>
-                <span
-                  dir="ltr"
-                  className="absolute left-4 text-xs font-bold text-amber-100/90 tabular-nums"
-                >
-                  {resultPopupData.countdown}s
-                </span>
-              </div>
-
-              {/* Winning Item + Player Outcome */}
-              <div className="flex flex-col items-center justify-center gap-1.5 pt-1 px-4">
-                <div className="w-16 h-16 rounded-2xl bg-[radial-gradient(circle_at_50%_40%,#3D123D_0%,#16051A_85%)] border border-amber-300/45 shadow-xl flex items-center justify-center p-1">
-                  <FoodItemArt id={resultPopupData.winningSegment.type} className="w-full h-full" />
-                </div>
-
-                {resultPopupData.myBetStatus === 'no_bet' ? (
-                  <p className="text-xs sm:text-sm font-black text-amber-50/95">لم تشارك في هذه الجولة</p>
-                ) : resultPopupData.myBetStatus === 'win' ? (
-                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-[#FDE047]">
-                    <span>ربحت</span>
-                    <span className="tabular-nums">+{resultPopupData.myWinAmount.toLocaleString('en-US')}</span>
-                    <CoinEmblem3D className="w-4 h-4 shrink-0" />
-                  </div>
-                ) : (
-                  <p className="text-xs sm:text-sm font-bold text-rose-300">
-                    خسرت {resultPopupData.myTotalBet.toLocaleString('en-US')} هذه الجولة
-                  </p>
-                )}
-              </div>
-
-              {/* Divider */}
-              <div className="px-6 flex items-center gap-3">
-                <div className="flex-1 h-px bg-amber-200/20" />
-                <span className="text-[10.5px] font-bold text-amber-100/80">الفائز الأكبر في هذه الجولة</span>
-                <div className="flex-1 h-px bg-amber-200/20" />
-              </div>
-
-              {/* Top 3 Real Winners Podium */}
-              {resultPopupData.podium.length === 0 ? (
-                <div className="px-4 pb-6 pt-2 flex flex-col items-center justify-center text-center gap-1">
-                  <span className="text-xs font-bold text-amber-100/65">لا يوجد فائز في هذه الجولة</span>
-                </div>
-              ) : (
-                <div
-                  dir="ltr"
-                  className={`px-4 pb-4 pt-1 grid gap-2 items-end ${
-                    resultPopupData.podium.length === 1
-                      ? 'grid-cols-1 max-w-[140px] mx-auto'
-                      : resultPopupData.podium.length === 2
-                      ? 'grid-cols-2 max-w-[260px] mx-auto'
-                      : 'grid-cols-3'
-                  }`}
-                >
-                  {(resultPopupData.podium.length === 3
-                    ? [resultPopupData.podium[2], resultPopupData.podium[0], resultPopupData.podium[1]]
-                    : resultPopupData.podium
-                  ).map((p) => {
-                    const isFirst = p.rank === 1;
-                    const isSecond = p.rank === 2;
-                    const ringColor = isFirst
-                      ? 'border-[#FACC15]'
-                      : isSecond
-                      ? 'border-[#CBD5E1]'
-                      : 'border-[#F59E0B]';
-                    const ribbonBg = isFirst
-                      ? 'bg-[#FACC15] text-[#451A03]'
-                      : isSecond
-                      ? 'bg-[#94A3B8] text-[#0F172A]'
-                      : 'bg-[#D97706] text-white';
-
-                    return (
-                      <div
-                        key={p.userId}
-                        className={`flex flex-col items-center gap-0.5 ${
-                          isFirst && resultPopupData.podium.length === 3 ? '-translate-y-2' : ''
-                        }`}
-                      >
-                        <span
-                          className={`text-xs leading-none ${
-                            isFirst ? 'text-[#FACC15]' : isSecond ? 'text-slate-300' : 'text-amber-500'
-                          }`}
-                        >
-                          👑
-                        </span>
-                        <div className="relative">
-                          <div
-                            className={`w-11 h-11 rounded-full border-2 ${ringColor} bg-[#2A092B] overflow-hidden flex items-center justify-center shadow-lg`}
-                          >
-                            {p.avatar ? (
-                              <img
-                                src={p.avatar}
-                                alt={p.name}
-                                referrerPolicy="no-referrer"
-                                decoding="async"
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <span className="text-xs font-black text-amber-200">{p.initials}</span>
-                            )}
-                          </div>
-                          <span
-                            className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-1.5 py-[1px] rounded-full text-[9px] font-black leading-none shadow ${ribbonBg}`}
-                          >
-                            {p.rank}
-                          </span>
-                        </div>
-                        <span className={`text-[11px] font-black mt-1 truncate max-w-full ${p.isSelf ? 'text-[#FDE047]' : 'text-white'}`}>
-                          {p.isSelf ? `${p.name} (أنت)` : p.name}
-                        </span>
-                        <div className="flex items-center gap-1 text-[10px] font-black tabular-nums text-[#FDE047]">
-                          <span>+{formatCompactCoins(p.winAmount)}</span>
-                          <CoinEmblem3D className="w-3 h-3 shrink-0" />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-          </div>
-        )}
+        {/* End-of-Round Winner & Top 3 Podium Overlay (GPU-composited enter/exit sheet) */}
+        <GameResultSheet
+          open={showResultPopup}
+          data={resultPopupData}
+          theme={FRUIT77_RESULT_THEME}
+          renderWinningIcon={renderWinningResultIcon}
+          renderCurrencyIcon={renderFruit77Coin}
+          formatCompact={formatCompactCoins}
+          onClose={closeResultPopup}
+        />
 
         {/* Drag Handle */}
         <div className="relative z-20 w-10 h-1 bg-amber-100/50 rounded-full mx-auto mt-2 shrink-0" />
@@ -1585,7 +1439,7 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
             <div className="relative w-[232px] h-[232px] rounded-full p-[3px] bg-gradient-to-b from-[#23285C] via-[#12163D] to-[#080B24] shadow-[0_14px_34px_rgba(8,10,32,0.82)] flex items-center justify-center shrink-0">
               <div className="relative w-full h-full rounded-full p-2.5 bg-gradient-to-b from-amber-200 via-amber-500 to-amber-700 border-2 border-amber-100/80 shadow-[inset_0_2px_4px_rgba(255,255,255,0.5)] flex items-center justify-center">
                 {/* 2 grouped GPU LED layers instead of 16 separate overlapping DOM layers */}
-                <WheelBezelLedsSvg isPerformanceMode={isPerformanceMode} />
+                <WheelBezelLedsSvg isPerformanceMode={isPerformanceMode || showResultPopup} />
 
                 {/* Inner Rotating Wheel SVG (100% static content, driven by pure DOM ref rAF) */}
                 <div className="relative w-full h-full rounded-full overflow-hidden border-[3px] border-[#11153A] bg-[#0E1338] shadow-[inset_0_4px_12px_rgba(8,10,30,0.8)]">
@@ -1742,6 +1596,7 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
                   key={chip.val}
                   disabled={isSpinning}
                   onClick={() => {
+                    bgmControllerRef.current?.nudgeResume();
                     selectedChipRef.current = chip.val;
                     setSelectedChip(chip.val);
                     playSound(600, 0.045, 'sine');

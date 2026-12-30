@@ -38,6 +38,7 @@ import {
 import { HomeHeroBanner } from './HomeHeroBanner.tsx';
 import { resolveFamilyImageSrc } from '../utils/familyImages.ts';
 import { useAppI18n } from '../utils/i18n.tsx';
+import { useSmoothTabSwipe } from '../hooks/useSmoothTabSwipe.ts';
 import skyThroneCover from '../assets/images/sky_throne_cover_1798505154064.jpg';
 import slotsSpinCover from '../assets/images/slots_spin_cover_1798505155741.jpg';
 import fruitGridCover from '../assets/images/fruit_grid_cover_1798505154954.jpg';
@@ -421,365 +422,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     }
   };
 
-  // Native 1:1 finger-tracking horizontal swipe between Popular (مشهور) and My Space (الخاص بي)
-  const bodySwipeRef = useRef<HTMLDivElement | null>(null);
-  const popularPaneRef = useRef<HTMLDivElement | null>(null);
-  const myspacePaneRef = useRef<HTMLDivElement | null>(null);
-  const swipeCleanupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const swipeStateRef = useRef<{
-    startX: number;
-    startY: number;
-    lastX: number;
-    lastTime: number;
-    vx: number;
-    width: number;
-    lock: 'none' | 'horizontal' | 'vertical';
-    dragged: boolean;
-  } | null>(null);
-  const activeHeaderTabRef = useRef(activeHeaderTab);
-  activeHeaderTabRef.current = activeHeaderTab;
-  const dirRef = useRef(dir);
-  dirRef.current = dir;
+  // Smooth 1:1 finger-tracking horizontal swipe between Popular (مشهور) and My Space (الخاص بي)
   const handleTabSwitchRef = useRef(handleTabSwitch);
   handleTabSwitchRef.current = handleTabSwitch;
 
-  const prevHeaderTabRef = useRef<'popular' | 'myspace'>(activeHeaderTab);
-  const isFirstSyncRef = useRef(true);
-
-  // Solid state-driven subtab pane positioning & visibility synchronization:
-  // Smoothly slides between "مشهور" and "الخاص بي" when tapped or swiped,
-  // and guarantees active pane is centered at (0,0,0) without abrupt jumps!
-  useEffect(() => {
-    const pEl = popularPaneRef.current;
-    const mEl = myspacePaneRef.current;
-    if (!pEl || !mEl) return;
-    const isRtl = dir === 'rtl';
-
-    if (swipeCleanupTimerRef.current) {
-      clearTimeout(swipeCleanupTimerRef.current);
-      swipeCleanupTimerRef.current = null;
-    }
-
-    const wasTabSwitch = !isFirstSyncRef.current && isTabActive && prevHeaderTabRef.current !== activeHeaderTab;
-    prevHeaderTabRef.current = activeHeaderTab;
-    isFirstSyncRef.current = false;
-
-    const animDuration = wasTabSwitch ? 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
-
-    if (activeHeaderTab === 'popular') {
-      pEl.style.transition = animDuration;
-      pEl.style.transform = 'translate3d(0, 0, 0)';
-      pEl.style.visibility = 'visible';
-      pEl.style.opacity = '1';
-      pEl.style.pointerEvents = 'auto';
-      pEl.style.zIndex = '10';
-
-      mEl.style.transition = animDuration;
-      mEl.style.transform = isRtl ? 'translate3d(-100%, 0, 0)' : 'translate3d(100%, 0, 0)';
-      mEl.style.visibility = 'visible';
-      mEl.style.opacity = '1';
-      mEl.style.pointerEvents = 'none';
-      mEl.style.zIndex = '0';
-
-      if (wasTabSwitch) {
-        swipeCleanupTimerRef.current = setTimeout(() => {
-          swipeCleanupTimerRef.current = null;
-          if (activeHeaderTabRef.current === 'popular' && mEl) {
-            mEl.style.visibility = 'hidden';
-            mEl.style.opacity = '0';
-            pEl.style.transition = '';
-            mEl.style.transition = '';
-          }
-        }, 340);
-      } else {
-        mEl.style.visibility = 'hidden';
-        mEl.style.opacity = '0';
-      }
-    } else {
-      mEl.style.transition = animDuration;
-      mEl.style.transform = 'translate3d(0, 0, 0)';
-      mEl.style.visibility = 'visible';
-      mEl.style.opacity = '1';
-      mEl.style.pointerEvents = 'auto';
-      mEl.style.zIndex = '10';
-
-      pEl.style.transition = animDuration;
-      pEl.style.transform = isRtl ? 'translate3d(100%, 0, 0)' : 'translate3d(-100%, 0, 0)';
-      pEl.style.visibility = 'visible';
-      pEl.style.opacity = '1';
-      pEl.style.pointerEvents = 'none';
-      pEl.style.zIndex = '0';
-
-      if (wasTabSwitch) {
-        swipeCleanupTimerRef.current = setTimeout(() => {
-          swipeCleanupTimerRef.current = null;
-          if (activeHeaderTabRef.current === 'myspace' && pEl) {
-            pEl.style.visibility = 'hidden';
-            pEl.style.opacity = '0';
-            pEl.style.transition = '';
-            mEl.style.transition = '';
-          }
-        }, 340);
-      } else {
-        pEl.style.visibility = 'hidden';
-        pEl.style.opacity = '0';
-      }
-    }
-  }, [activeHeaderTab, isTabActive, dir]);
-
-  useEffect(() => {
-    const el = bodySwipeRef.current;
-    if (!el || !isTabActive) return;
-
-    const clearInlinePaneStyles = () => {
-      const pEl = popularPaneRef.current;
-      const mEl = myspacePaneRef.current;
-      if (pEl) {
-        pEl.style.transition = '';
-        pEl.style.willChange = '';
-      }
-      if (mEl) {
-        mEl.style.transition = '';
-        mEl.style.willChange = '';
-      }
-    };
-
-    const applyPanePositions = (popularPx: number, myspacePx: number, withTransition: boolean) => {
-      const pEl = popularPaneRef.current;
-      const mEl = myspacePaneRef.current;
-      if (!pEl || !mEl) return;
-
-      const trans = withTransition
-        ? 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)'
-        : 'none';
-      pEl.style.transition = trans;
-      mEl.style.transition = trans;
-      pEl.style.visibility = 'visible';
-      mEl.style.visibility = 'visible';
-      pEl.style.opacity = '1';
-      mEl.style.opacity = '1';
-      pEl.style.pointerEvents = 'auto';
-      mEl.style.pointerEvents = 'auto';
-      pEl.style.willChange = 'transform';
-      mEl.style.willChange = 'transform';
-      pEl.style.transform = `translate3d(${popularPx.toFixed(1)}px, 0, 0)`;
-      mEl.style.transform = `translate3d(${myspacePx.toFixed(1)}px, 0, 0)`;
-    };
-
-    const hasHorizontalScrollAncestor = (target: EventTarget | null): boolean => {
-      let node = target as HTMLElement | null;
-      while (node && node !== el) {
-        if (node.dataset?.noTabSwipe === 'true') return true;
-        if (node.scrollWidth > node.clientWidth + 4) {
-          const style = window.getComputedStyle(node);
-          if (style.overflowX === 'auto' || style.overflowX === 'scroll') {
-            return true;
-          }
-        }
-        node = node.parentElement;
-      }
-      return false;
-    };
-
-    const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length !== 1) {
-        swipeStateRef.current = null;
-        return;
-      }
-      if (hasHorizontalScrollAncestor(e.target)) {
-        swipeStateRef.current = null;
-        return;
-      }
-      if (swipeCleanupTimerRef.current) {
-        clearTimeout(swipeCleanupTimerRef.current);
-        swipeCleanupTimerRef.current = null;
-      }
-      const t = e.touches[0];
-      swipeStateRef.current = {
-        startX: t.clientX,
-        startY: t.clientY,
-        lastX: t.clientX,
-        lastTime: performance.now(),
-        vx: 0,
-        width: el.clientWidth || window.innerWidth || 360,
-        lock: 'none',
-        dragged: false,
-      };
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      const s = swipeStateRef.current;
-      if (!s || e.touches.length !== 1) return;
-      const t = e.touches[0];
-      const dx = t.clientX - s.startX;
-      const dy = t.clientY - s.startY;
-
-      if (s.lock === 'none') {
-        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
-        if (Math.abs(dy) > Math.abs(dx) * 1.1) {
-          s.lock = 'vertical';
-          return;
-        }
-        s.lock = 'horizontal';
-      }
-
-      if (s.lock !== 'horizontal') return;
-
-      if (e.cancelable) e.preventDefault();
-      s.dragged = true;
-
-      const now = performance.now();
-      const dt = Math.max(1, now - s.lastTime);
-      s.vx = (t.clientX - s.lastX) / dt;
-      s.lastX = t.clientX;
-      s.lastTime = now;
-
-      const w = s.width || 360;
-      const isRtl = dirRef.current === 'rtl';
-      const cur = activeHeaderTabRef.current;
-
-      // Direction sign: pulling toward the other tab
-      // In RTL: مشهور is right (0), الخاص بي is left (-w). Swipe right (dx > 0) reveals الخاص بي.
-      // In LTR: مشهور is left (0), الخاص بي is right (+w). Swipe left (dx < 0) reveals الخاص بي.
-      let clampedDx = dx;
-      const draggingOutOfBounds =
-        cur === 'popular'
-          ? isRtl
-            ? dx < 0
-            : dx > 0
-          : isRtl
-            ? dx > 0
-            : dx < 0;
-      if (draggingOutOfBounds) {
-        // Gentle native rubber-band resistance at the outer edge
-        clampedDx = dx * 0.22;
-      } else {
-        clampedDx = Math.max(-w, Math.min(w, dx));
-      }
-
-      let popularPx = 0;
-      let myspacePx = 0;
-      if (isRtl) {
-        if (cur === 'popular') {
-          popularPx = clampedDx;
-          myspacePx = clampedDx - w;
-        } else {
-          popularPx = w + clampedDx;
-          myspacePx = clampedDx;
-        }
-      } else {
-        if (cur === 'popular') {
-          popularPx = clampedDx;
-          myspacePx = w + clampedDx;
-        } else {
-          popularPx = -w + clampedDx;
-          myspacePx = clampedDx;
-        }
-      }
-
-      applyPanePositions(popularPx, myspacePx, false);
-    };
-
-    const finishSwipe = (cancelled: boolean, endClientX?: number) => {
-      const s = swipeStateRef.current;
-      swipeStateRef.current = null;
-      if (!s || s.lock !== 'horizontal' || !s.dragged) return;
-
-      const w = s.width || 360;
-      const isRtl = dirRef.current === 'rtl';
-      const cur = activeHeaderTabRef.current;
-      const dx = endClientX !== undefined ? endClientX - s.startX : s.lastX - s.startX;
-
-      let nextTab: 'popular' | 'myspace' = cur;
-      if (!cancelled) {
-        const pullTowardMySpace = isRtl ? dx > 0 : dx < 0;
-        const velTowardMySpace = isRtl ? s.vx > 0.35 : s.vx < -0.35;
-        const velTowardPopular = isRtl ? s.vx < -0.35 : s.vx > 0.35;
-        const passedDist = Math.abs(dx) >= w * 0.22;
-
-        if (cur === 'popular' && ((pullTowardMySpace && passedDist) || (dx !== 0 && velTowardMySpace && Math.abs(dx) > 22))) {
-          nextTab = 'myspace';
-        } else if (cur === 'myspace' && ((!pullTowardMySpace && passedDist) || (dx !== 0 && velTowardPopular && Math.abs(dx) > 22))) {
-          nextTab = 'popular';
-        }
-      }
-
-      const targetPopularPx = nextTab === 'popular' ? 0 : isRtl ? w : -w;
-      const targetMyspacePx = nextTab === 'myspace' ? 0 : isRtl ? -w : w;
-
-      applyPanePositions(targetPopularPx, targetMyspacePx, true);
-
-      if (nextTab !== cur) {
-        handleTabSwitchRef.current(nextTab);
-      }
-
-      // Restore clean class-driven styles after snap finishes
-      swipeCleanupTimerRef.current = setTimeout(() => {
-        swipeCleanupTimerRef.current = null;
-        clearInlinePaneStyles();
-        const pEl = popularPaneRef.current;
-        const mEl = myspacePaneRef.current;
-        const activeNow = activeHeaderTabRef.current;
-        const rtlNow = dirRef.current === 'rtl';
-        if (activeNow === 'popular') {
-          if (pEl) {
-            pEl.style.transform = 'translate3d(0, 0, 0)';
-            pEl.style.visibility = 'visible';
-            pEl.style.opacity = '1';
-            pEl.style.pointerEvents = 'auto';
-            pEl.style.zIndex = '10';
-          }
-          if (mEl) {
-            mEl.style.transform = rtlNow ? 'translate3d(-100%, 0, 0)' : 'translate3d(100%, 0, 0)';
-            mEl.style.visibility = 'hidden';
-            mEl.style.opacity = '0';
-            mEl.style.pointerEvents = 'none';
-            mEl.style.zIndex = '0';
-          }
-        } else {
-          if (mEl) {
-            mEl.style.transform = 'translate3d(0, 0, 0)';
-            mEl.style.visibility = 'visible';
-            mEl.style.opacity = '1';
-            mEl.style.pointerEvents = 'auto';
-            mEl.style.zIndex = '10';
-          }
-          if (pEl) {
-            pEl.style.transform = rtlNow ? 'translate3d(100%, 0, 0)' : 'translate3d(-100%, 0, 0)';
-            pEl.style.visibility = 'hidden';
-            pEl.style.opacity = '0';
-            pEl.style.pointerEvents = 'none';
-            pEl.style.zIndex = '0';
-          }
-        }
-      }, 340);
-    };
-
-    const onTouchEnd = (e: TouchEvent) => {
-      const endX = e.changedTouches.length === 1 ? e.changedTouches[0].clientX : undefined;
-      finishSwipe(false, endX);
-    };
-
-    const onTouchCancel = () => {
-      finishSwipe(true);
-    };
-
-    el.addEventListener('touchstart', onTouchStart, { passive: true });
-    el.addEventListener('touchmove', onTouchMove, { passive: false });
-    el.addEventListener('touchend', onTouchEnd, { passive: true });
-    el.addEventListener('touchcancel', onTouchCancel, { passive: true });
-    return () => {
-      if (swipeCleanupTimerRef.current) {
-        clearTimeout(swipeCleanupTimerRef.current);
-        swipeCleanupTimerRef.current = null;
-      }
-      clearInlinePaneStyles();
-      el.removeEventListener('touchstart', onTouchStart);
-      el.removeEventListener('touchmove', onTouchMove);
-      el.removeEventListener('touchend', onTouchEnd);
-      el.removeEventListener('touchcancel', onTouchCancel);
-    };
-  }, [isTabActive]);
+  const {
+    containerRef: bodySwipeRef,
+    firstPaneRef: popularPaneRef,
+    secondPaneRef: myspacePaneRef,
+  } = useSmoothTabSwipe<'popular' | 'myspace'>({
+    firstTab: 'popular',
+    secondTab: 'myspace',
+    activeTab: activeHeaderTab,
+    dir,
+    isScreenActive: isTabActive,
+    onChangeTab: (nextTab) => handleTabSwitchRef.current(nextTab),
+    onPrepareSecondTab: () => {
+      if (!myspaceMounted) setMyspaceMounted(true);
+    },
+    minDurationMs: 420,
+    maxDurationMs: 520,
+  });
 
   const portalTarget =
     typeof document !== 'undefined'
@@ -1228,7 +891,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         return {
           id: r.id,
           name: r.name || owner?.name || 'غرفة',
-          img: r.image || owner?.avatar || '',
+          img: owner?.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150',
           dayScore,
           weekScore,
           monthScore,
@@ -1394,7 +1057,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
           ref={popularPaneRef}
           aria-hidden={activeHeaderTab !== 'popular'}
           data-subtab-active={activeHeaderTab === 'popular' ? 'true' : 'false'}
-          className="absolute inset-0 subtab-pane-layer flex flex-col z-10 overflow-hidden"
+          className="absolute inset-0 swipe-subtab-pane flex flex-col z-10 overflow-hidden"
         >
           <PullToRefreshIndicator
             pullDistance={activeHeaderTab === 'popular' ? pullDistance : 0}
@@ -1819,7 +1482,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
           ref={myspacePaneRef}
           aria-hidden={activeHeaderTab !== 'myspace'}
           data-subtab-active={activeHeaderTab === 'myspace' ? 'true' : 'false'}
-          className="absolute inset-0 subtab-pane-layer flex flex-col z-10 overflow-hidden"
+          className="absolute inset-0 swipe-subtab-pane flex flex-col z-10 overflow-hidden"
         >
           {myspaceMounted && (
           <>

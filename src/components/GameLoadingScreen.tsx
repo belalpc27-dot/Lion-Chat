@@ -13,6 +13,7 @@ import fruit77Cover from '../assets/images/fruit77_cover_1798505155544.jpg';
 import fishingCover from '../assets/images/fishing_game_cover_1798505156866.jpg';
 import { FOOD_IMAGE_MAP } from './GameArtwork.tsx';
 import { useAppI18n } from '../utils/i18n.tsx';
+import { preloadFruitBgmBytes } from '../utils/fruitBgmPlayer.ts';
 
 export type SupportedGameId = 'sky_throne' | 'slots_spin' | 'fruit_grid' | 'bear_feast' | 'fruit77' | 'fishing' | string;
 
@@ -182,18 +183,18 @@ async function preloadResourcesForGame(
   const assetTasks: Promise<unknown>[] = [];
 
   if (gameId === 'fruit_grid') {
-    assetTasks.push(fetch('/audio/fruit_bgm.mp3').then((r) => r.arrayBuffer()).catch(() => {}));
+    assetTasks.push(preloadFruitBgmBytes());
     assetTasks.push(fetch('/api/games/fruit-grid/leaderboard').catch(() => {}));
   } else if (gameId === 'bear_feast') {
     assetTasks.push(preloadImageUrl(bearFeastBg));
-    assetTasks.push(fetch('/audio/fruit_bgm.mp3').then((r) => r.arrayBuffer()).catch(() => {}));
+    assetTasks.push(preloadFruitBgmBytes());
     const imgs = Object.values(FOOD_IMAGE_MAP);
     imgs.forEach((item) => {
       if (item?.src) assetTasks.push(preloadImageUrl(item.src));
     });
   } else if (gameId === 'fruit77') {
     assetTasks.push(preloadImageUrl(fruit77StageBg));
-    assetTasks.push(fetch('/audio/fruit_bgm.mp3').then((r) => r.arrayBuffer()).catch(() => {}));
+    assetTasks.push(preloadFruitBgmBytes());
     if (FOOD_IMAGE_MAP.watermelon?.src) assetTasks.push(preloadImageUrl(FOOD_IMAGE_MAP.watermelon.src));
     if (FOOD_IMAGE_MAP.mango?.src) assetTasks.push(preloadImageUrl(FOOD_IMAGE_MAP.mango.src));
     if (FOOD_IMAGE_MAP['77']?.src) assetTasks.push(preloadImageUrl(FOOD_IMAGE_MAP['77'].src));

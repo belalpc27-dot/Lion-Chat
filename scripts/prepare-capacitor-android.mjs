@@ -1341,11 +1341,7 @@ public class MainActivity extends BridgeActivity {
             if (am == null) return;
             boolean external = isExternalHeadsetConnected(am);
             boolean useSpeaker = voiceRoomSpeakerPreferred && !external;
-            boolean inCommMode = am.getMode() == AudioManager.MODE_IN_COMMUNICATION
-                || am.getMode() == AudioManager.MODE_IN_CALL;
-            if (voiceRoomMicActive || inCommMode) {
-                pinBuiltInSpeaker(am, useSpeaker);
-            }
+            pinBuiltInSpeaker(am, useSpeaker);
         } catch (Exception ignored) {
         }
     }
@@ -1383,44 +1379,9 @@ public class MainActivity extends BridgeActivity {
 
             registerVoiceAudioMonitors(am);
 
-            if (!voiceRoomMicActive) {
-                // Pure listener mode: keep full-volume media loudspeaker routing without MediaTek VoIP HAL attenuation
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    if (mediaAudioFocusRequest == null) {
-                        AudioAttributes mediaAttrs = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build();
-                        mediaAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(mediaAttrs)
-                            .setWillPauseWhenDucked(false)
-                            .setOnAudioFocusChangeListener(voiceFocusChangeListener)
-                            .build();
-                    }
-                    am.requestAudioFocus(mediaAudioFocusRequest);
-                } else {
-                    am.requestAudioFocus(
-                        voiceFocusChangeListener,
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.AUDIOFOCUS_GAIN
-                    );
-                }
-
-                try {
-                    am.setMode(AudioManager.MODE_NORMAL);
-                } catch (Exception ignored) {}
-                try {
-                    setVolumeControlStream(AudioManager.STREAM_MUSIC);
-                } catch (Exception ignored) {}
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    try { am.clearCommunicationDevice(); } catch (Exception ignored) {}
-                }
-                try { am.setSpeakerphoneOn(false); } catch (Exception ignored) {}
-                scheduleSpeakerReassertions();
-                return;
-            }
-
+            // While inside an active voice room, maintain consistent communication routing so remote speech
+            // always plays loudly and cleanly through the main loudspeaker (or connected headset)
+            // and never drops to the phone call earpiece when a participant mutes their microphone.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (voiceAudioFocusRequest == null) {
                     AudioAttributes attrs = new AudioAttributes.Builder()
@@ -1452,7 +1413,7 @@ public class MainActivity extends BridgeActivity {
                     int curCallVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
                     int maxCallVol = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
                     if (maxCallVol > 0 && curCallVol <= Math.max(1, maxCallVol / 3)) {
-                        int safeTarget = Math.max(1, (int) Math.ceil(maxCallVol * 0.60));
+                        int safeTarget = Math.max(1, (int) Math.ceil(maxCallVol * 0.75));
                         am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, safeTarget, 0);
                     }
                 }

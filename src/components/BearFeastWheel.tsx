@@ -19,6 +19,8 @@ import { CoinEmblem3D } from './CoinEmblem3D.tsx';
 import { FoodItemArt, ChefBearMascot, RealisticPokerChip, PokerChipVariant } from './GameArtwork.tsx';
 import bearFeastBg from '../assets/images/bear_feast_bright_1795043646908.jpg';
 import { useAppI18n } from '../utils/i18n.tsx';
+import { createFruitBgmController, FruitBgmController } from '../utils/fruitBgmPlayer.ts';
+import { GameResultSheet, GameResultSheetData, GameResultSheetTheme } from './GameResultSheet.tsx';
 
 export interface BearFeastWheelProps {
   onClose: () => void;
@@ -371,6 +373,21 @@ const BearSlotPointerHand = React.memo(() => (
   </svg>
 ));
 
+const BEAR_RESULT_THEME: GameResultSheetTheme = {
+  shellClassName: 'bg-gradient-to-b from-[#6B214F] via-[#4B1437] to-[#2B0A1F] border-t border-amber-300/45',
+  headerClassName: 'bg-gradient-to-r from-[#88285F] via-[#B43878] to-[#88285F]',
+  headerCountdownClassName: 'absolute left-4 text-xs font-bold text-amber-100/90 tabular-nums',
+  iconWellClassName: 'w-16 h-16 rounded-2xl bg-[radial-gradient(circle_at_50%_40%,#5B1D43_0%,#24081A_85%)] border border-amber-300/45 shadow-xl flex items-center justify-center p-1',
+  dividerLineClassName: 'bg-amber-200/20',
+  dividerTextClassName: 'text-amber-100/80',
+  emptyTextClassName: 'text-amber-100/65',
+  avatarBgClassName: 'bg-[#380F29]',
+  rank1RibbonClassName: 'bg-[#FACC15] text-[#451A03]',
+  zIndexClassName: 'z-[100]',
+};
+
+const renderBearCoin = (sizeClassName: string) => <CoinEmblem3D className={sizeClassName} />;
+
 const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
   onClose,
   currentUser,
@@ -566,7 +583,29 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
   const fanfareTimeoutsRef = useRef<NodeJS.Timeout[]>([]);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
-  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgmControllerRef = useRef<FruitBgmController | null>(null);
+
+  const ensureAudioCtx = useCallback((): AudioContext | null => {
+    if (!isMountedRef.current || isClosedRef.current) return null;
+    try {
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return null;
+        const ctx = new AudioCtx();
+        const master = ctx.createGain();
+        master.gain.setValueAtTime(1, ctx.currentTime);
+        master.connect(ctx.destination);
+        audioCtxRef.current = ctx;
+        masterGainRef.current = master;
+      }
+      if (audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+      return audioCtxRef.current;
+    } catch {
+      return null;
+    }
+  }, []);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -577,71 +616,29 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
   }, [soundEnabled]);
 
   useEffect(() => {
-    musicEnabledRef.current = musicEnabled;
-    let effectActive = true;
-
-    if (!bgmAudioRef.current) {
-      const audio = new Audio('/audio/fruit_bgm.mp3');
-      audio.loop = true;
-      audio.preload = 'auto';
-      audio.volume = isSpinningRef.current ? 0.18 : 0.36;
-      bgmAudioRef.current = audio;
-    }
-
-    const audio = bgmAudioRef.current;
-    let unlockHandler: (() => void) | null = null;
-
-    const cleanupUnlock = () => {
-      if (unlockHandler) {
-        window.removeEventListener('pointerdown', unlockHandler, true);
-        window.removeEventListener('touchstart', unlockHandler, true);
-        window.removeEventListener('click', unlockHandler, true);
-        unlockHandler = null;
+    const ctrl = createFruitBgmController({
+      getAudioContext: ensureAudioCtx,
+      idleVolume: 0.36,
+      duckedVolume: 0.18,
+    });
+    bgmControllerRef.current = ctrl;
+    ctrl.setEnabled(musicEnabledRef.current);
+    ctrl.setDucked(isSpinningRef.current);
+    return () => {
+      ctrl.dispose();
+      if (bgmControllerRef.current === ctrl) {
+        bgmControllerRef.current = null;
       }
     };
+  }, [ensureAudioCtx]);
 
-    if (musicEnabled) {
-      const tryPlay = () => {
-        if (!effectActive || !musicEnabledRef.current || isClosedRef.current || !bgmAudioRef.current) {
-          return;
-        }
-        bgmAudioRef.current
-          .play()
-          .then(() => {
-            cleanupUnlock();
-          })
-          .catch(() => {
-            if (!unlockHandler && effectActive && !isClosedRef.current) {
-              unlockHandler = () => {
-                if (effectActive && musicEnabledRef.current && !isClosedRef.current && bgmAudioRef.current) {
-                  bgmAudioRef.current.play().then(cleanupUnlock).catch(() => {});
-                }
-              };
-              window.addEventListener('pointerdown', unlockHandler, { capture: true, passive: true });
-              window.addEventListener('touchstart', unlockHandler, { capture: true, passive: true });
-              window.addEventListener('click', unlockHandler, { capture: true, passive: true });
-            }
-          });
-      };
-
-      tryPlay();
-    } else {
-      cleanupUnlock();
-      try {
-        audio.pause();
-      } catch {}
-    }
-
-    return () => {
-      effectActive = false;
-      cleanupUnlock();
-    };
+  useEffect(() => {
+    musicEnabledRef.current = musicEnabled;
+    bgmControllerRef.current?.setEnabled(musicEnabled);
   }, [musicEnabled]);
 
   useEffect(() => {
-    if (bgmAudioRef.current) {
-      bgmAudioRef.current.volume = isSpinning ? 0.18 : 0.36;
-    }
+    bgmControllerRef.current?.setDucked(isSpinning);
   }, [isSpinning]);
 
   const [history, setHistory] = useState<Array<{ id: string; name: string; emoji: string; isNew: boolean }>>(() => getInitialSynchronizedHistory());
@@ -650,8 +647,16 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
   const [showInfo, setShowInfo] = useState<boolean>(false);
   const [showTrophyModal, setShowTrophyModal] = useState<boolean>(false);
 
-  const isActivelySpinning = isSpinning && winningSlotIds.length === 0;
-  const showPointerHand = !isSpinning && winningSlotIds.length === 0;
+  const [showResultPopup, setShowResultPopup] = useState<boolean>(false);
+  const [resultWinningItemId, setResultWinningItemId] = useState<string>('apple');
+  const [resultPopupData, setResultPopupData] = useState<GameResultSheetData | null>(null);
+  const closeResultPopup = useCallback(() => setShowResultPopup(false), []);
+  const renderWinningResultIcon = useCallback(
+    () => <FoodItemArt id={resultWinningItemId} className="w-full h-full" />,
+    [resultWinningItemId]
+  );
+
+  const showPointerHand = !isSpinning && winningSlotIds.length === 0 && !showResultPopup;
 
   useEffect(() => {
     if (!showPointerHand || showHelp || showInfo || showTrophyModal) {
@@ -664,27 +669,6 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
     return () => clearInterval(intervalId);
   }, [showPointerHand, showHelp, showInfo, showTrophyModal]);
 
-  const [showResultPopup, setShowResultPopup] = useState<boolean>(false);
-  const [resultPopupData, setResultPopupData] = useState<{
-    round: number;
-    winningItemId: string;
-    winningTitle: string;
-    winningSub?: string;
-    myBetStatus: 'no_bet' | 'win' | 'lose';
-    myWinAmount: number;
-    myTotalBet: number;
-    countdown: number;
-    podium: Array<{
-      rank: 1 | 2 | 3;
-      userId: string;
-      name: string;
-      initials: string;
-      avatar?: string;
-      totalBet: number;
-      winAmount: number;
-      isSelf: boolean;
-    }>;
-  } | null>(null);
   const [sessionLeaders, setSessionLeaders] = useState<
     Array<{ userId: string; name: string; avatar?: string; totalWon: number; isSelf: boolean }>
   >([]);
@@ -701,7 +685,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
   const warningTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const spinTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const popupTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const resultIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const resultCloseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const syncIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const isClosedRef = useRef<boolean>(false);
@@ -834,9 +818,9 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
       clearTimeout(popupTimeoutRef.current);
       popupTimeoutRef.current = null;
     }
-    if (resultIntervalRef.current) {
-      clearInterval(resultIntervalRef.current);
-      resultIntervalRef.current = null;
+    if (resultCloseTimeoutRef.current) {
+      clearTimeout(resultCloseTimeoutRef.current);
+      resultCloseTimeoutRef.current = null;
     }
     if (syncIntervalRef.current) {
       clearInterval(syncIntervalRef.current);
@@ -852,13 +836,9 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
     }
     fanfareTimeoutsRef.current.forEach(t => clearTimeout(t));
     fanfareTimeoutsRef.current = [];
-    if (bgmAudioRef.current) {
-      try {
-        bgmAudioRef.current.pause();
-        bgmAudioRef.current.currentTime = 0;
-        bgmAudioRef.current.src = '';
-      } catch {}
-      bgmAudioRef.current = null;
+    if (bgmControllerRef.current) {
+      bgmControllerRef.current.dispose();
+      bgmControllerRef.current = null;
     }
     try {
       if (masterGainRef.current && audioCtxRef.current) {
@@ -900,20 +880,8 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
   const playBearTone = (freq: number, dur: number, type: OscillatorType = 'sine', vol = 0.06, staggerMultiTap = false) => {
     if (!soundEnabledRef.current || !isMountedRef.current || isClosedRef.current) return;
     try {
-      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        const master = ctx.createGain();
-        master.gain.setValueAtTime(1, ctx.currentTime);
-        master.connect(ctx.destination);
-        audioCtxRef.current = ctx;
-        masterGainRef.current = master;
-      }
-      const ctx = audioCtxRef.current;
-      if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
-      }
+      const ctx = ensureAudioCtx();
+      if (!ctx) return;
       let startAt = ctx.currentTime;
       if (staggerMultiTap) {
         if (startAt <= lastTapAudioCtxTimeRef.current + 0.022) {
@@ -1094,13 +1062,21 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
         setTimer(prev => (prev !== calculatedTimer ? calculatedTimer : prev));
 
         if (isSpinningRef.current) {
+          if (popupTimeoutRef.current) {
+            clearTimeout(popupTimeoutRef.current);
+            popupTimeoutRef.current = null;
+          }
+          if (resultCloseTimeoutRef.current) {
+            clearTimeout(resultCloseTimeoutRef.current);
+            resultCloseTimeoutRef.current = null;
+          }
+          if (spinTimeoutRef.current) {
+            clearTimeout(spinTimeoutRef.current);
+            spinTimeoutRef.current = null;
+          }
           setIsSpinning(false);
           isSpinningRef.current = false;
           setShowResultPopup(false);
-          if (resultIntervalRef.current) {
-            clearInterval(resultIntervalRef.current);
-            resultIntervalRef.current = null;
-          }
           setWinningSlotIds([]);
           setSpecialPlateEvent(null);
           setRoundResultMessage(null);
@@ -1142,7 +1118,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
           lastSpunEpochRef.current = currentEpoch;
           isSpinningRef.current = true;
           setIsSpinning(true);
-          triggerSpin(currentEpoch);
+          triggerSpin(currentEpoch, cycleMs >= BETTING_MS + 3400);
         }
       }
     }, 250);
@@ -1155,7 +1131,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
     };
   }, []);
 
-  const triggerSpin = async (epoch: number) => {
+  const triggerSpin = async (epoch: number, skipAnimation = false) => {
     if (!isMountedRef.current || isClosedRef.current) return;
     flushPendingBetBatch();
     if (inFlightBetsRef.current.size > 0) {
@@ -1244,6 +1220,21 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
     if (spinTimeoutRef.current) clearTimeout(spinTimeoutRef.current);
     if (popupTimeoutRef.current) clearTimeout(popupTimeoutRef.current);
 
+    if (skipAnimation) {
+      activeSlotIndexRef.current = winningIdx;
+      clearAllSlotHighlights();
+      void finishSpin(targetSlot, epoch, {
+        isBonusFruitPlate,
+        isBonusPizzaPlate,
+        serverBalance: serverSettleData?.balance,
+        serverPayout: serverSettleData?.myPayout,
+        serverTotalBet: serverSettleData?.myTotalBet,
+        serverWinners: serverSettleData?.winners,
+        immediatePopup: true,
+      });
+      return;
+    }
+
     // Classic 3-phase slot-by-slot chase rhythm (smooth ramp-up -> brisk cruise -> dramatic slow landing)
     const rampDurations = [150, 118, 94, 76, 64];
     const decelDurations = [66, 78, 94, 116, 144, 178, 222, 276, 340, 420];
@@ -1311,7 +1302,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
         spinTimeoutRef.current = setTimeout(() => {
           if (!isMountedRef.current || isClosedRef.current) return;
           clearAllSlotHighlights();
-          finishSpin(targetSlot, epoch, {
+          void finishSpin(targetSlot, epoch, {
             isBonusFruitPlate,
             isBonusPizzaPlate,
             serverBalance: serverSettleData?.balance,
@@ -1352,7 +1343,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
     return (playerBets[slot.id] || 0) * slot.multiplier;
   };
 
-  const finishSpin = (
+  const finishSpin = async (
     slot: FoodSlot,
     epoch: number,
     options: {
@@ -1371,10 +1362,11 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
         winAmount: number;
         isSelf: boolean;
       }>;
+      immediatePopup?: boolean;
     } = {}
   ) => {
     if (!isMountedRef.current || isClosedRef.current) return;
-    const { isBonusFruitPlate = false, isBonusPizzaPlate = false } = options;
+    const { isBonusFruitPlate = false, isBonusPizzaPlate = false, immediatePopup = false } = options;
     setWinningSlot(slot);
 
     const currentBets = betsRef.current;
@@ -1392,10 +1384,10 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
       setSpecialPlateEvent('fruit_plate');
 
       if (totalWin > 0) {
-        setRoundResultMessage(`صحن الفواكه! جميع الفواكه x5 (+${totalWin.toLocaleString()})`);
+        if (!immediatePopup) setRoundResultMessage(`صحن الفواكه! جميع الفواكه x5 (+${totalWin.toLocaleString()})`);
         playWinFanfare(true);
       } else {
-        setRoundResultMessage('حدث صحن الفواكه — أضاءت جميع الفواكه x5');
+        if (!immediatePopup) setRoundResultMessage('حدث صحن الفواكه — أضاءت جميع الفواكه x5');
         playBearTone(784, 0.14, 'triangle', 0.06);
       }
 
@@ -1409,10 +1401,10 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
       setSpecialPlateEvent('pizza_plate');
 
       if (totalWin > 0) {
-        setRoundResultMessage(`صحن البيتزا! فوز جميع الوجبات (+${totalWin.toLocaleString()})`);
+        if (!immediatePopup) setRoundResultMessage(`صحن البيتزا! فوز جميع الوجبات (+${totalWin.toLocaleString()})`);
         playWinFanfare(true);
       } else {
-        setRoundResultMessage('حدث صحن البيتزا — أضاءت جميع الوجبات');
+        if (!immediatePopup) setRoundResultMessage('حدث صحن البيتزا — أضاءت جميع الوجبات');
         playBearTone(784, 0.14, 'triangle', 0.06);
       }
 
@@ -1425,10 +1417,10 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
       setSpecialPlateEvent(null);
 
       if (totalWin > 0) {
-        setRoundResultMessage(`ربحت ${slot.name} (x${slot.multiplier}) · +${totalWin.toLocaleString()}`);
+        if (!immediatePopup) setRoundResultMessage(`ربحت ${slot.name} (x${slot.multiplier}) · +${totalWin.toLocaleString()}`);
         playWinFanfare(slot.multiplier >= 15);
       } else {
-        setRoundResultMessage(`النتيجة: ${slot.name} (x${slot.multiplier})`);
+        if (!immediatePopup) setRoundResultMessage(`النتيجة: ${slot.name} (x${slot.multiplier})`);
         playBearTone(myTotalBet > 0 ? 240 : 480, myTotalBet > 0 ? 0.15 : 0.06, 'sine', 0.05);
       }
 
@@ -1443,7 +1435,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
     }
     if (totalWin > 0) {
       setDailyWinTotal(d => d + totalWin);
-      setLastWinAmount(totalWin);
+      if (!immediatePopup) setLastWinAmount(totalWin);
     }
 
     // Build real Top 3 Round Winners (server-verified first, fallback to epoch map)
@@ -1521,71 +1513,63 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
       }));
     };
 
+    await syncBearEpochBets(epoch);
+    if (!isMountedRef.current || isClosedRef.current) return;
+
     const podium = buildBearPodium();
 
     const myBetStatus: 'no_bet' | 'win' | 'lose' =
       myTotalBet === 0 ? 'no_bet' : totalWin > 0 ? 'win' : 'lose';
 
     const currentRound = getRoundNumberForEpoch(epoch);
+    const winningItemId = isBonusFruitPlate
+      ? 'fruit_plate'
+      : isBonusPizzaPlate
+      ? 'pizza_plate'
+      : slot.id;
 
     if (popupTimeoutRef.current) clearTimeout(popupTimeoutRef.current);
-    if (resultIntervalRef.current) {
-      clearInterval(resultIntervalRef.current);
-      resultIntervalRef.current = null;
+    if (resultCloseTimeoutRef.current) {
+      clearTimeout(resultCloseTimeoutRef.current);
+      resultCloseTimeoutRef.current = null;
     }
 
-    popupTimeoutRef.current = setTimeout(() => {
+    const openSheetNow = () => {
       if (!isMountedRef.current || isClosedRef.current) return;
-      const overlayDurationMs = Math.min(4000, Math.max(1200, EPOCH_MS - (Date.now() % EPOCH_MS) - 180));
+      if ((Date.now() % EPOCH_MS) < BETTING_MS) return;
+      const remainingInEpoch = EPOCH_MS - (Date.now() % EPOCH_MS);
+      if (remainingInEpoch < 950) return;
+
+      const overlayDurationMs = Math.min(4000, Math.max(950, remainingInEpoch - 200));
       const overlayShownAt = Date.now();
 
+      setRoundResultMessage(null);
+      setLastWinAmount(0);
+      setResultWinningItemId(winningItemId);
       setResultPopupData({
         round: currentRound,
-        winningItemId: isBonusFruitPlate
-          ? 'fruit_plate'
-          : isBonusPizzaPlate
-          ? 'pizza_plate'
-          : slot.id,
-        winningTitle: isBonusFruitPlate
-          ? 'صحن الفواكه'
-          : isBonusPizzaPlate
-          ? 'صحن البيتزا'
-          : slot.name,
-        winningSub: isBonusFruitPlate
-          ? 'كل الفواكه x5'
-          : isBonusPizzaPlate
-          ? 'جميع الوجبات'
-          : `x${slot.multiplier}`,
+        shownAt: overlayShownAt,
+        durationMs: overlayDurationMs,
         myBetStatus,
         myWinAmount: totalWin,
         myTotalBet,
-        countdown: Math.max(1, Math.ceil(overlayDurationMs / 1000)),
         podium,
       });
       setShowResultPopup(true);
 
-      syncBearEpochBets(epoch).then(() => {
-        if (!isMountedRef.current || isClosedRef.current) return;
-        const freshPodium = buildBearPodium();
-        setResultPopupData((prev) => (prev && prev.round === currentRound ? { ...prev, podium: freshPodium } : prev));
-      });
-
-      resultIntervalRef.current = setInterval(() => {
-        if (!isMountedRef.current || isClosedRef.current) return;
-        const cycleNow = Date.now() % EPOCH_MS;
-        const elapsed = Date.now() - overlayShownAt;
-        if (cycleNow < BETTING_MS || elapsed >= overlayDurationMs) {
-          if (resultIntervalRef.current) {
-            clearInterval(resultIntervalRef.current);
-            resultIntervalRef.current = null;
-          }
+      resultCloseTimeoutRef.current = setTimeout(() => {
+        resultCloseTimeoutRef.current = null;
+        if (isMountedRef.current && !isClosedRef.current) {
           setShowResultPopup(false);
-          return;
         }
-        const nextSec = Math.max(1, Math.ceil((overlayDurationMs - elapsed) / 1000));
-        setResultPopupData((prev) => (prev && prev.countdown !== nextSec ? { ...prev, countdown: nextSec } : prev));
-      }, 250);
-    }, 750);
+      }, overlayDurationMs);
+    };
+
+    if (immediatePopup) {
+      openSheetNow();
+    } else {
+      popupTimeoutRef.current = setTimeout(openSheetNow, 750);
+    }
   };
 
   const placeBet = useCallback((slot: FoodSlot) => {
@@ -1593,6 +1577,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
       triggerWarning('انتهى وقت الرهان، جاري السحب...');
       return;
     }
+    bgmControllerRef.current?.nudgeResume();
 
     const currentBets = betsRef.current;
     const chip = selectedChipRef.current;
@@ -1627,6 +1612,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
 
   const handleRepeatBet = () => {
     if (isSpinningRef.current || timerRef.current <= 0) return;
+    bgmControllerRef.current?.nudgeResume();
     const totalNeeded = (Object.values(lastBets) as number[]).reduce((acc, v) => acc + (v || 0), 0);
     if (totalNeeded === 0) return;
     if (balanceRef.current < totalNeeded) {
@@ -1721,143 +1707,16 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
         {/* Subtle top rim highlight */}
         <div className="absolute top-0 inset-x-12 h-[2px] bg-gradient-to-r from-transparent via-amber-200 to-transparent pointer-events-none z-20" />
 
-        {/* End-of-Round Winner & Top 3 Podium Overlay (Matching FruitGridGame Design in Ruby-Plum & Gold Theme) */}
-        <AnimatePresence>
-          {showResultPopup && resultPopupData && (
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ type: 'tween', duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-              onClick={() => setShowResultPopup(false)}
-              style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}
-              className="absolute inset-x-0 bottom-0 h-[70%] z-[100] bg-gradient-to-b from-[#6B214F] via-[#4B1437] to-[#2B0A1F] rounded-t-[26px] border-t border-amber-300/45 shadow-[0_-18px_45px_rgba(30,6,22,0.82)] flex flex-col justify-between overflow-hidden cursor-pointer"
-            >
-              {/* Header Bar */}
-              <div className="relative px-4 py-2 bg-gradient-to-r from-[#88285F] via-[#B43878] to-[#88285F] flex items-center justify-center shrink-0">
-                <span className="text-xs font-black text-white">
-                  الجولة <span className="text-[#FDE047] tabular-nums">{resultPopupData.round}</span> من اليوم
-                </span>
-                <span
-                  dir="ltr"
-                  className="absolute left-4 text-xs font-bold text-amber-100/90 tabular-nums"
-                >
-                  {resultPopupData.countdown}s
-                </span>
-              </div>
-
-              {/* Winning Item + Player Outcome */}
-              <div className="flex flex-col items-center justify-center gap-1.5 pt-1 px-4">
-                <div className="w-16 h-16 rounded-2xl bg-[radial-gradient(circle_at_50%_40%,#5B1D43_0%,#24081A_85%)] border border-amber-300/45 shadow-xl flex items-center justify-center p-1">
-                  <FoodItemArt id={resultPopupData.winningItemId} className="w-full h-full" />
-                </div>
-
-                {resultPopupData.myBetStatus === 'no_bet' ? (
-                  <p className="text-xs sm:text-sm font-black text-amber-50/95">لم تشارك في هذه الجولة</p>
-                ) : resultPopupData.myBetStatus === 'win' ? (
-                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-[#FDE047]">
-                    <span>ربحت</span>
-                    <span className="tabular-nums">+{resultPopupData.myWinAmount.toLocaleString('en-US')}</span>
-                    <CoinEmblem3D className="w-4 h-4 shrink-0" />
-                  </div>
-                ) : (
-                  <p className="text-xs sm:text-sm font-bold text-rose-300">
-                    خسرت {resultPopupData.myTotalBet.toLocaleString('en-US')} هذه الجولة
-                  </p>
-                )}
-              </div>
-
-              {/* Divider */}
-              <div className="px-6 flex items-center gap-3">
-                <div className="flex-1 h-px bg-amber-200/20" />
-                <span className="text-[10.5px] font-bold text-amber-100/80">الفائز الأكبر في هذه الجولة</span>
-                <div className="flex-1 h-px bg-amber-200/20" />
-              </div>
-
-              {/* Top 3 Real Winners Podium */}
-              {resultPopupData.podium.length === 0 ? (
-                <div className="px-4 pb-6 pt-2 flex flex-col items-center justify-center text-center gap-1">
-                  <span className="text-xs font-bold text-amber-100/65">لا يوجد فائز في هذه الجولة</span>
-                </div>
-              ) : (
-                <div
-                  dir="ltr"
-                  className={`px-4 pb-4 pt-1 grid gap-2 items-end ${
-                    resultPopupData.podium.length === 1
-                      ? 'grid-cols-1 max-w-[140px] mx-auto'
-                      : resultPopupData.podium.length === 2
-                      ? 'grid-cols-2 max-w-[260px] mx-auto'
-                      : 'grid-cols-3'
-                  }`}
-                >
-                  {(resultPopupData.podium.length === 3
-                    ? [resultPopupData.podium[2], resultPopupData.podium[0], resultPopupData.podium[1]]
-                    : resultPopupData.podium
-                  ).map((p) => {
-                    const isFirst = p.rank === 1;
-                    const isSecond = p.rank === 2;
-                    const ringColor = isFirst
-                      ? 'border-[#FACC15]'
-                      : isSecond
-                      ? 'border-[#CBD5E1]'
-                      : 'border-[#F59E0B]';
-                    const ribbonBg = isFirst
-                      ? 'bg-[#FACC15] text-[#451A03]'
-                      : isSecond
-                      ? 'bg-[#94A3B8] text-[#0F172A]'
-                      : 'bg-[#D97706] text-white';
-
-                    return (
-                      <div
-                        key={p.userId}
-                        className={`flex flex-col items-center gap-0.5 ${
-                          isFirst && resultPopupData.podium.length === 3 ? '-translate-y-2' : ''
-                        }`}
-                      >
-                        <span
-                          className={`text-xs leading-none ${
-                            isFirst ? 'text-[#FACC15]' : isSecond ? 'text-slate-300' : 'text-amber-500'
-                          }`}
-                        >
-                          👑
-                        </span>
-                        <div className="relative">
-                          <div
-                            className={`w-11 h-11 rounded-full border-2 ${ringColor} bg-[#380F29] overflow-hidden flex items-center justify-center shadow-lg`}
-                          >
-                            {p.avatar ? (
-                              <img
-                                src={p.avatar}
-                                alt={p.name}
-                                referrerPolicy="no-referrer"
-                                decoding="async"
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <span className="text-xs font-black text-amber-200">{p.initials}</span>
-                            )}
-                          </div>
-                          <span
-                            className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-1.5 py-[1px] rounded-full text-[9px] font-black leading-none shadow ${ribbonBg}`}
-                          >
-                            {p.rank}
-                          </span>
-                        </div>
-                        <span className={`text-[11px] font-black mt-1 truncate max-w-full ${p.isSelf ? 'text-[#FDE047]' : 'text-white'}`}>
-                          {p.isSelf ? `${p.name} (أنت)` : p.name}
-                        </span>
-                        <div className="flex items-center gap-1 text-[10px] font-black tabular-nums text-[#FDE047]">
-                          <span>+{formatCompactCoins(p.winAmount)}</span>
-                          <CoinEmblem3D className="w-3 h-3 shrink-0" />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* End-of-Round Winner & Top 3 Podium Overlay (GPU-composited enter/exit sheet) */}
+        <GameResultSheet
+          open={showResultPopup}
+          data={resultPopupData}
+          theme={BEAR_RESULT_THEME}
+          renderWinningIcon={renderWinningResultIcon}
+          renderCurrencyIcon={renderBearCoin}
+          formatCompact={formatCompactCoins}
+          onClose={closeResultPopup}
+        />
 
         {/* Drag handle */}
         <div className="relative z-20 w-10 h-1 bg-amber-100/50 rounded-full mx-auto mt-2 shrink-0" />
@@ -2002,7 +1861,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
                         <div
                           key={i}
                           className={`absolute w-2 h-2 rounded-full border border-amber-900/50 ${
-                            isPerformanceMode ? 'bg-amber-200' : isEven ? 'bf-led-a' : 'bf-led-b'
+                            isPerformanceMode || showResultPopup ? 'bg-amber-200' : isEven ? 'bf-led-a' : 'bf-led-b'
                           }`}
                           style={{ transform: `translate3d(${bx}px, ${by}px, 0)` }}
                         />
@@ -2203,6 +2062,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
                   type="button"
                   key={chip.label}
                   onClick={() => {
+                    bgmControllerRef.current?.nudgeResume();
                     selectedChipRef.current = chip.val;
                     setSelectedChip(chip.val);
                     playBearTone(600, 0.045, 'sine', 0.05);

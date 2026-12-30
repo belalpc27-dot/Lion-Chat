@@ -82,6 +82,11 @@ const SCENE_AUDIO_URLS: Partial<Record<ShowcaseSceneType, string>> = {
   thunder_dragon_alpha: '/sounds/gifts/thunder_dragon.mp3',
   warrior_chariot_svga: '/sounds/gifts/golden_warrior_chariot.mp3',
   roaring_lion_svga: '/sounds/gifts/roaring_golden_lion.mp3',
+  cp_perfume_svga: '/sounds/gifts/diamond_heart.mp3',
+  rose_bouquet_svga: '/sounds/gifts/velvet_rose.mp3',
+  twin_hearts_cp_svga: '/sounds/gifts/ruby_romance.mp3',
+  love_roadster_svga: '/vip/sounds/vip2_bugatti.mp3',
+  cp_castle_svga: '/sounds/gifts/imperial_castle.mp3',
 };
 
 const GIFT_ID_AUDIO_OVERRIDES: Record<string, string> = {
@@ -976,7 +981,8 @@ function playGiftSceneSynthFallback(scene: ShowcaseSceneType, giftId?: string): 
 
       case 'posche_svga':
       case 'bugatti_svga':
-      case 'lightning_car_alpha': {
+      case 'lightning_car_alpha':
+      case 'love_roadster_svga': {
         // Multi-cylinder supercar roar with waveshaped combustion + turbo spool + blow-off valve
         const isBugatti = scene === 'bugatti_svga';
         const basePitch = isBugatti ? 1.12 : 1.0;
@@ -1792,9 +1798,10 @@ function playGiftSceneSynthFallback(scene: ShowcaseSceneType, giftId?: string): 
 
       case 'castle_fireworks':
       case 'castle_svga':
+      case 'cp_castle_svga':
       case 'fireworks_svga': {
         // Grand Imperial Castle & Fireworks: deep timpani + warm orchestral brass + aerial bursts
-        if (scene === 'castle_svga' || scene === 'castle_fireworks') {
+        if (scene === 'castle_svga' || scene === 'castle_fireworks' || scene === 'cp_castle_svga') {
           [0.04, 0.24].forEach((off, idx) => {
             const drum = ctx.createOscillator();
             drum.type = 'sine';
@@ -2111,7 +2118,9 @@ function playGiftSceneSynthFallback(scene: ShowcaseSceneType, giftId?: string): 
       }
 
       case 'diamond_ring_svga':
-      case 'pearl_necklace_svga': {
+      case 'pearl_necklace_svga':
+      case 'cp_perfume_svga':
+      case 'twin_hearts_cp_svga': {
         // Real crystal diamond brilliance / cascading mother-of-pearl taps + velvet harp
         triggerWarmPad(ctx, channel, now + 0.04, 261.63, 2.1, 0.042);
         triggerHarpPluck(ctx, channel, now + 0.04, 523.25, 0.072, 1.45);
@@ -2209,7 +2218,8 @@ function playGiftSceneSynthFallback(scene: ShowcaseSceneType, giftId?: string): 
 
       case 'rose_svga':
       case 'romance_petals':
-      case 'velvet_rose_svga': {
+      case 'velvet_rose_svga':
+      case 'rose_bouquet_svga': {
         // Silky falling petals breeze + custom sound signature for diamond_heart_cp / cp_ruby_ring / roses
         const breeze = ctx.createBufferSource();
         breeze.buffer = createNoiseBuffer(ctx, 2.2);

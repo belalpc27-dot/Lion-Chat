@@ -8762,8 +8762,6 @@ export default function App() {
     roomMusicState?.trackId,
     roomMusicState?.url,
     roomMusicState?.isPlaying,
-    roomMusicState?.pausedAtSec,
-    roomMusicState?.startedAt,
   ]);
 
   useEffect(() => {
@@ -11463,19 +11461,28 @@ export default function App() {
         money_tree_alpha: 4500,
         white_eagle_alpha: 4500,
       };
+      const svgaSceneDurations: Record<string, number> = {
+        kiss_svga: 3000,
+        teddy_heart_svga: 3400,
+        velvet_rose_svga: 3500,
+        cupid_arrow_svga: 4200,
+        cp_perfume_svga: 5200,
+        rose_bouquet_svga: 5500,
+        pearl_necklace_svga: 5200,
+        twin_hearts_cp_svga: 5200,
+        diamond_ring_svga: 7600,
+        love_roadster_svga: 6500,
+        dream_wedding_svga: 4800,
+        cp_castle_svga: 7500,
+        roaring_lion_svga: 8900,
+        cash_gun_svga: 6600,
+        warrior_chariot_svga: 5700,
+        rocket_svga: 4800,
+      };
       const sceneDurationMs =
         alphaSceneDurations[resolvedScene] ??
-        (resolvedScene === 'roaring_lion_svga'
-          ? 8900
-          : resolvedScene === 'cash_gun_svga'
-            ? 6600
-            : resolvedScene === 'warrior_chariot_svga'
-              ? 5700
-              : resolvedScene === 'rocket_svga'
-                ? 4800
-                : grandSvgaScenes.has(resolvedScene)
-                  ? 4500
-                  : 3800);
+        svgaSceneDurations[resolvedScene] ??
+        (grandSvgaScenes.has(resolvedScene) ? 4500 : 3800);
       const timerId = setTimeout(() => {
         giftShowcaseLaunchTimersRef.current = giftShowcaseLaunchTimersRef.current.filter(t => t !== timerId);
         if (!activeRoomRef.current || isRoomMinimizedRef.current) return;

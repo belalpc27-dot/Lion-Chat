@@ -588,6 +588,16 @@ body {
   will-change: auto;
 }
 
+.swipe-subtab-pane {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform: translate3d(0, 0, 0);
+}
+
+.swipe-subtab-pane[data-subtab-active="false"]:not([data-swipe-moving="true"]) {
+  contain: layout style paint;
+}
+
 /* Pause continuous animations inside inactive hidden tabs and subtabs on all devices to stop background GPU drain */
 .tab-pane-layer[data-tab-active="false"] .animate-pulse,
 .tab-pane-layer[data-tab-active="false"] .animate-spin,
@@ -679,6 +689,7 @@ html.is-native-webview .overflow-x-auto.overflow-y-auto {
 /* Pause all background animations inside inactive tabs, subtabs, and covered overlays across all devices */
 .tab-pane-layer[data-tab-active="false"] *,
 .subtab-pane-layer[data-subtab-active="false"] *,
+.swipe-subtab-pane[data-subtab-active="false"]:not([data-swipe-moving="true"]) *,
 [data-covered="true"] * {
   animation-play-state: paused !important;
   will-change: auto !important;

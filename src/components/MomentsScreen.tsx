@@ -16,6 +16,7 @@ import {
 } from '../firebase.ts';
 import { useAppI18n } from '../utils/i18n.tsx';
 import { getAuthHeaders } from '../utils/authToken.ts';
+import { useSmoothTabSwipe } from '../hooks/useSmoothTabSwipe.ts';
 
 interface MomentsScreenProps {
   banners?: Banner[];
@@ -69,16 +70,31 @@ export const MomentsScreen: React.FC<MomentsScreenProps> = React.memo(({
       ? document.querySelector('.app-container') || document.body
       : null;
 
-  const visibleMoments = useMemo(() => {
+  const {
+    containerRef: bodySwipeRef,
+    firstPaneRef: allPaneRef,
+    secondPaneRef: followingPaneRef,
+  } = useSmoothTabSwipe<'all' | 'following'>({
+    firstTab: 'all',
+    secondTab: 'following',
+    activeTab: filterTab,
+    dir,
+    isScreenActive: isTabActive,
+    onChangeTab: setFilterTab,
+    minDurationMs: 420,
+    maxDurationMs: 520,
+  });
+
+  const allMoments = useMemo(() => {
     const blocked = new Set(Array.isArray(currentUser.blockedUserIds) ? currentUser.blockedUserIds : []);
-    return moments.filter((m) => {
-      if (blocked.has(Number(m.authorId))) return false;
-      if (filterTab === 'following') {
-        return Number(m.authorId) === Number(currentUser.id) || followedUserIds.includes(Number(m.authorId));
-      }
-      return true;
-    });
-  }, [moments, filterTab, followedUserIds, currentUser.id, currentUser.blockedUserIds]);
+    return moments.filter((m) => !blocked.has(Number(m.authorId)));
+  }, [moments, currentUser.blockedUserIds]);
+
+  const followingMoments = useMemo(() => {
+    return allMoments.filter(
+      (m) => Number(m.authorId) === Number(currentUser.id) || followedUserIds.includes(Number(m.authorId))
+    );
+  }, [allMoments, followedUserIds, currentUser.id]);
 
   const handlePickPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -249,174 +265,197 @@ export const MomentsScreen: React.FC<MomentsScreenProps> = React.memo(({
         </div>
       </header>
 
-      <main
-        style={{ paddingBottom: 'calc(6.75rem + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))' }}
-        className="flex-1 overflow-y-auto px-3.5 pt-[18px] space-y-3 scrollbar-none relative z-10"
-      >
-        {/* HERO BANNER CAROUSEL MATCHING HOME SCREEN LEVEL */}
-        <HomeHeroBanner
-          banners={banners}
-          isTabActive={isTabActive}
-          userOwnedRoom={userOwnedRoom}
-          onSelectRoom={onSelectRoom}
-          onOpenCreateRoom={onOpenCreateRoom}
-        />
-
-        {visibleMoments.length === 0 ? (
-          <div className="bg-white rounded-3xl border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] p-8 text-center space-y-3 mt-4 shadow-[0_4px_14px_rgba(91,33,182,0.06)]">
-            <p className="text-sm font-black text-[#1B1333]">لا توجد لحظات منشورة بعد</p>
-            <p className="text-xs font-semibold text-[#6B5F86]">شارك أول لحظة أو صورة مع مجتمع Lion Chat</p>
-            <button
-              type="button"
-              onClick={() => setShowCompose(true)}
-              className="relative overflow-hidden h-10 px-6 rounded-full bg-gradient-to-b from-[#FFFBEB] via-[#FDE047] via-[#F59E0B] to-[#B45309] border border-[#FFFBEB] ring-1 ring-inset ring-[#92400E]/30 border-b-[3px] border-b-[#78350F] text-[#451A03] text-xs font-black shadow-[0_3px_0_rgba(120,53,15,0.28),0_4px_10px_rgba(217,119,6,0.25)] active:translate-y-[1.5px] transition-all cursor-pointer"
+      <div ref={bodySwipeRef} className="flex-1 relative overflow-hidden min-h-0 z-10">
+        {(['all', 'following'] as const).map((paneTab) => {
+          const isFollowingPane = paneTab === 'following';
+          const paneMoments = isFollowingPane ? followingMoments : allMoments;
+          const isActivePane = filterTab === paneTab;
+          return (
+            <div
+              key={paneTab}
+              ref={isFollowingPane ? followingPaneRef : allPaneRef}
+              aria-hidden={!isActivePane}
+              data-subtab-active={isActivePane ? 'true' : 'false'}
+              className="absolute inset-0 swipe-subtab-pane flex flex-col z-10 overflow-hidden"
             >
-              <span className="pointer-events-none absolute top-[1.5px] inset-x-2 h-[38%] rounded-full bg-gradient-to-b from-white/75 to-white/10" />
-              <span className="relative z-10">اكتب أول منشور ✨</span>
-            </button>
-          </div>
-        ) : (
-          visibleMoments.map((post) => {
-            const likedByMe = post.likes?.includes(Number(currentUser.id));
-            const liveAuthorRoom = rooms.find(
-              (r) => Number(r.ownerId) === Number(post.authorId) || (post.roomId && Number(r.id) === Number(post.roomId))
-            );
-            const isCommentsOpen = openCommentsId === post.id;
-            const isMine = Number(post.authorId) === Number(currentUser.id) || Number(currentUser.id) === 52464;
-            return (
-              <article
-                key={post.id}
-                className="bg-gradient-to-b from-[#FFFFFF] to-[#FAF8FF] rounded-2xl border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] p-3.5 space-y-2.5 shadow-[0_4px_14px_rgba(124,58,237,0.06),inset_0_1px_0_#FFFFFF]"
+              <main
+                style={{ paddingBottom: 'calc(6.75rem + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))' }}
+                className="w-full h-full overflow-y-auto overscroll-y-contain px-3.5 pt-[18px] space-y-3 scrollbar-none relative"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onOpenUserProfile(post.authorId)}
-                    className="flex items-center gap-2.5 min-w-0 text-start cursor-pointer"
-                  >
-                    <img
-                      src={post.authorAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150'}
-                      alt={post.authorName}
-                      referrerPolicy="no-referrer"
-                      className="w-10 h-10 rounded-full object-cover border border-[#C4B5FD] shrink-0"
-                    />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span data-no-translate="true" className="text-xs font-black text-[#1B1333] truncate max-w-[140px]">
-                          {post.authorName}
-                        </span>
-                        {Number(post.authorVipLevel) > 0 && <VipBadgeChip vipLevel={Number(post.authorVipLevel)} size="xs" />}
-                        {post.authorCountry && <CountryFlagBadge value={post.authorCountry} />}
-                      </div>
-                      <span className="text-[10px] font-bold text-[#7E729F] tabular-nums">
-                        {new Date(post.createdAt).toLocaleString(lang, { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' })}
-                      </span>
-                    </div>
-                  </button>
+                {/* HERO BANNER CAROUSEL MATCHING HOME SCREEN LEVEL */}
+                <HomeHeroBanner
+                  banners={banners}
+                  isTabActive={isTabActive && isActivePane}
+                  userOwnedRoom={userOwnedRoom}
+                  onSelectRoom={onSelectRoom}
+                  onOpenCreateRoom={onOpenCreateRoom}
+                />
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {liveAuthorRoom && (
-                      <button
-                        type="button"
-                        onClick={() => onEnterRoom(liveAuthorRoom)}
-                        className="relative overflow-hidden h-8 px-3 rounded-full bg-gradient-to-b from-[#FFFDF7] to-[#EDE9FE] border border-[#FDE68A] border-b-[2.5px] border-b-[#B45309]/55 text-[#4C1D95] text-[10.5px] font-black flex items-center gap-1 shadow-xs active:translate-y-[1px] transition-transform cursor-pointer"
-                      >
-                        <Radio size={12} className="text-rose-500 animate-pulse" />
-                        <span>بالغرفة</span>
-                      </button>
-                    )}
-                    {isMine && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeletePost(post.id)}
-                        className="w-8 h-8 rounded-full text-slate-400 hover:text-rose-600 flex items-center justify-center cursor-pointer"
-                        title="حذف"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    )}
+                {paneMoments.length === 0 ? (
+                  <div className="bg-white rounded-3xl border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] p-8 text-center space-y-3 mt-4 shadow-[0_4px_14px_rgba(91,33,182,0.06)]">
+                    <p className="text-sm font-black text-[#1B1333]">
+                      {isFollowingPane ? 'لا توجد لحظات من المتابَعين بعد' : 'لا توجد لحظات منشورة بعد'}
+                    </p>
+                    <p className="text-xs font-semibold text-[#6B5F86]">
+                      {isFollowingPane
+                        ? 'تابع أصدقاءك داخل الغرف لتظهر لحظاتهم هنا فور نشرها'
+                        : 'شارك أول لحظة أو صورة مع مجتمع Lion Chat'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowCompose(true)}
+                      className="relative overflow-hidden h-10 px-6 rounded-full bg-gradient-to-b from-[#FFFBEB] via-[#FDE047] via-[#F59E0B] to-[#B45309] border border-[#FFFBEB] ring-1 ring-inset ring-[#92400E]/30 border-b-[3px] border-b-[#78350F] text-[#451A03] text-xs font-black shadow-[0_3px_0_rgba(120,53,15,0.28),0_4px_10px_rgba(217,119,6,0.25)] active:translate-y-[1.5px] transition-all cursor-pointer"
+                    >
+                      <span className="pointer-events-none absolute top-[1.5px] inset-x-2 h-[38%] rounded-full bg-gradient-to-b from-white/75 to-white/10" />
+                      <span className="relative z-10">اكتب أول منشور ✨</span>
+                    </button>
                   </div>
-                </div>
+                ) : (
+                  paneMoments.map((post) => {
+                    const likedByMe = post.likes?.includes(Number(currentUser.id));
+                    const liveAuthorRoom = rooms.find(
+                      (r) => Number(r.ownerId) === Number(post.authorId) || (post.roomId && Number(r.id) === Number(post.roomId))
+                    );
+                    const isCommentsOpen = openCommentsId === post.id;
+                    const isMine = Number(post.authorId) === Number(currentUser.id) || Number(currentUser.id) === 52464;
+                    return (
+                      <article
+                        key={post.id}
+                        className="bg-gradient-to-b from-[#FFFFFF] to-[#FAF8FF] rounded-2xl border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] p-3.5 space-y-2.5 shadow-[0_4px_14px_rgba(124,58,237,0.06),inset_0_1px_0_#FFFFFF]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onOpenUserProfile(post.authorId)}
+                            className="flex items-center gap-2.5 min-w-0 text-start cursor-pointer"
+                          >
+                            <img
+                              src={post.authorAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150'}
+                              alt={post.authorName}
+                              referrerPolicy="no-referrer"
+                              className="w-10 h-10 rounded-full object-cover border border-[#C4B5FD] shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span data-no-translate="true" className="text-xs font-black text-[#1B1333] truncate max-w-[140px]">
+                                  {post.authorName}
+                                </span>
+                                {Number(post.authorVipLevel) > 0 && <VipBadgeChip vipLevel={Number(post.authorVipLevel)} size="xs" />}
+                                {post.authorCountry && <CountryFlagBadge value={post.authorCountry} />}
+                              </div>
+                              <span className="text-[10px] font-bold text-[#7E729F] tabular-nums">
+                                {new Date(post.createdAt).toLocaleString(lang, { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' })}
+                              </span>
+                            </div>
+                          </button>
 
-                {post.text && (
-                  <p data-no-translate="true" className="text-xs font-semibold text-[#1B1333] leading-relaxed whitespace-pre-wrap break-words">
-                    {post.text}
-                  </p>
-                )}
-
-                {post.imageUrl && (
-                  <button
-                    type="button"
-                    onClick={() => setPreviewImg(post.imageUrl || null)}
-                    className="block w-full rounded-2xl overflow-hidden border border-[#EEEAF8] bg-[#F7F6FB] cursor-pointer"
-                  >
-                    <img
-                      src={post.imageUrl}
-                      alt="Moment"
-                      className="w-full max-h-72 object-cover"
-                    />
-                  </button>
-                )}
-
-                {/* Actions */}
-                <div className="pt-1 border-t border-[#EEEAF8] flex items-center gap-5">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleLike(post.id)}
-                    className={`min-h-[36px] flex items-center gap-1.5 text-xs font-black cursor-pointer ${
-                      likedByMe ? 'text-rose-500' : 'text-[#5B507A] hover:text-rose-500'
-                    }`}
-                  >
-                    <Heart size={16} className={likedByMe ? 'fill-rose-500' : ''} />
-                    <span className="tabular-nums">{post.likes?.length || 0}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setOpenCommentsId((prev) => (prev === post.id ? null : post.id))}
-                    className="min-h-[36px] flex items-center gap-1.5 text-xs font-black text-[#5B507A] hover:text-[#7C3AED] cursor-pointer"
-                  >
-                    <MessageCircle size={16} />
-                    <span className="tabular-nums">{post.comments?.length || 0}</span>
-                  </button>
-                </div>
-
-                {isCommentsOpen && (
-                  <div className="pt-2 border-t border-[#EEEAF8] space-y-2">
-                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                      {(post.comments || []).map((c) => (
-                        <div key={c.id} className="bg-[#F7F6FB] rounded-xl px-2.5 py-1.5 text-[11px] flex items-start gap-2">
-                          <span data-no-translate="true" className="font-black text-[#5B21B6] shrink-0">{c.userName}:</span>
-                          <span data-no-translate="true" className="font-semibold text-[#1B1333] break-words">{c.text}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {liveAuthorRoom && (
+                              <button
+                                type="button"
+                                onClick={() => onEnterRoom(liveAuthorRoom)}
+                                className="relative overflow-hidden h-8 px-3 rounded-full bg-gradient-to-b from-[#FFFDF7] to-[#EDE9FE] border border-[#FDE68A] border-b-[2.5px] border-b-[#B45309]/55 text-[#4C1D95] text-[10.5px] font-black flex items-center gap-1 shadow-xs active:translate-y-[1px] transition-transform cursor-pointer"
+                              >
+                                <Radio size={12} className="text-rose-500 animate-pulse" />
+                                <span>بالغرفة</span>
+                              </button>
+                            )}
+                            {isMine && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePost(post.id)}
+                                className="w-8 h-8 rounded-full text-slate-400 hover:text-rose-600 flex items-center justify-center cursor-pointer"
+                                title="حذف"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={commentDraft}
-                        onChange={(e) => setCommentDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') handleSendComment(post.id);
-                        }}
-                        placeholder="أضف تعليقاً لطيفاً..."
-                        className="flex-1 h-9 rounded-xl bg-[#F7F6FB] border border-[#E5E0F3] px-3 text-xs outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleSendComment(post.id)}
-                        className="w-9 h-9 rounded-xl bg-[#7C3AED] text-white flex items-center justify-center cursor-pointer"
-                      >
-                        <Send size={14} />
-                      </button>
-                    </div>
-                  </div>
+
+                        {post.text && (
+                          <p data-no-translate="true" className="text-xs font-semibold text-[#1B1333] leading-relaxed whitespace-pre-wrap break-words">
+                            {post.text}
+                          </p>
+                        )}
+
+                        {post.imageUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewImg(post.imageUrl || null)}
+                            className="block w-full rounded-2xl overflow-hidden border border-[#EEEAF8] bg-[#F7F6FB] cursor-pointer"
+                          >
+                            <img
+                              src={post.imageUrl}
+                              alt="Moment"
+                              className="w-full max-h-72 object-cover"
+                            />
+                          </button>
+                        )}
+
+                        {/* Actions */}
+                        <div className="pt-1 border-t border-[#EEEAF8] flex items-center gap-5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleLike(post.id)}
+                            className={`min-h-[36px] flex items-center gap-1.5 text-xs font-black cursor-pointer ${
+                              likedByMe ? 'text-rose-500' : 'text-[#5B507A] hover:text-rose-500'
+                            }`}
+                          >
+                            <Heart size={16} className={likedByMe ? 'fill-rose-500' : ''} />
+                            <span className="tabular-nums">{post.likes?.length || 0}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setOpenCommentsId((prev) => (prev === post.id ? null : post.id))}
+                            className="min-h-[36px] flex items-center gap-1.5 text-xs font-black text-[#5B507A] hover:text-[#7C3AED] cursor-pointer"
+                          >
+                            <MessageCircle size={16} />
+                            <span className="tabular-nums">{post.comments?.length || 0}</span>
+                          </button>
+                        </div>
+
+                        {isCommentsOpen && (
+                          <div className="pt-2 border-t border-[#EEEAF8] space-y-2">
+                            <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                              {(post.comments || []).map((c) => (
+                                <div key={c.id} className="bg-[#F7F6FB] rounded-xl px-2.5 py-1.5 text-[11px] flex items-start gap-2">
+                                  <span data-no-translate="true" className="font-black text-[#5B21B6] shrink-0">{c.userName}:</span>
+                                  <span data-no-translate="true" className="font-semibold text-[#1B1333] break-words">{c.text}</span>
+                                </div>
+                              ))}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                value={commentDraft}
+                                onChange={(e) => setCommentDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleSendComment(post.id);
+                                }}
+                                placeholder="أضف تعليقاً لطيفاً..."
+                                className="flex-1 h-9 rounded-xl bg-[#F7F6FB] border border-[#E5E0F3] px-3 text-xs outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleSendComment(post.id)}
+                                className="w-9 h-9 rounded-xl bg-[#7C3AED] text-white flex items-center justify-center cursor-pointer"
+                              >
+                                <Send size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </article>
+                    );
+                  })
                 )}
-              </article>
-            );
-          })
-        )}
-      </main>
+              </main>
+            </div>
+          );
+        })}
+      </div>
 
       {/* Compose Moment Modal (portaled above bottom nav & stacking context) */}
       {portalTarget && createPortal(

@@ -4,6 +4,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { getUnifiedBalance, syncUnifiedBalance } from '../utils/wallet.ts';
 import { getAuthHeaders } from '../utils/authToken.ts';
 import { useAppI18n } from '../utils/i18n.tsx';
+import { createFruitBgmController, FruitBgmController } from '../utils/fruitBgmPlayer.ts';
+import { GameResultSheet, GameResultSheetData, GameResultSheetTheme } from './GameResultSheet.tsx';
 import fruitGridStageBg from '../assets/images/fruit_grid_royal_stage.jpg';
 import tomato3dImg from '../assets/images/fruit_grid_tomato_3d.jpg';
 import kiwi3dImg from '../assets/images/fruit_grid_kiwi_3d.jpg';
@@ -411,6 +413,22 @@ const FruitBoardTile: React.FC<FruitBoardTileProps> = React.memo(({
   );
 });
 
+const FRUIT_GRID_RESULT_THEME: GameResultSheetTheme = {
+  shellClassName: 'bg-gradient-to-b from-[#3A148A] via-[#2B0C6B] to-[#1B0648] border-t border-white/25',
+  headerClassName: 'bg-gradient-to-r from-[#5D24C7] via-[#7636E8] to-[#5D24C7]',
+  headerCountdownClassName: 'absolute left-4 text-xs font-bold text-white/85 tabular-nums',
+  iconWellClassName: 'w-16 h-16 rounded-2xl bg-[radial-gradient(circle_at_50%_40%,#24155A_0%,#0B0624_82%)] border-2 border-[#FDE047]/65 shadow-[0_6px_18px_rgba(0,0,0,0.6),0_0_18px_rgba(250,204,21,0.3)] flex items-center justify-center p-1',
+  dividerLineClassName: 'bg-white/15',
+  dividerTextClassName: 'text-white/75',
+  emptyTextClassName: 'text-white/60',
+  avatarBgClassName: 'bg-[#1A0847]',
+  rank1RibbonClassName: 'bg-[#FACC15] text-[#280861]',
+  showZeroWinAsBet: true,
+  zIndexClassName: 'z-30',
+};
+
+const renderFruitGridDiamond = (sizeClassName: string) => <GoldDiamondIcon className={sizeClassName} />;
+
 function FruitGridGameInner({
   onClose,
   currentUser,
@@ -448,9 +466,12 @@ function FruitGridGameInner({
   });
 
   useEffect(() => {
-    try {
-      localStorage.setItem(historyStorageKey, JSON.stringify(historyList.slice(0, 40)));
-    } catch {}
+    const tid = setTimeout(() => {
+      try {
+        localStorage.setItem(historyStorageKey, JSON.stringify(historyList.slice(0, 40)));
+      } catch {}
+    }, 220);
+    return () => clearTimeout(tid);
   }, [historyStorageKey, historyList]);
 
   // Preload bespoke 3D fruit icons & royal stage backdrop once on mount for zero pop-in
@@ -495,14 +516,13 @@ function FruitGridGameInner({
   const [showHistoryModal, setShowHistoryModal] = useState<boolean>(false);
   const [showLeaderboardModal, setShowLeaderboardModal] = useState<boolean>(false);
 
-  const [resultOverlay, setResultOverlay] = useState<{
-    round: number;
-    winningFruit: FruitId;
-    myTotalBet: number;
-    myWinAmount: number;
-    podium: PodiumWinner[];
-    countdown: number;
-  } | null>(null);
+  const [showResultOverlay, setShowResultOverlay] = useState<boolean>(false);
+  const [resultWinningFruit, setResultWinningFruit] = useState<FruitId>('tomato');
+  const [resultOverlayData, setResultOverlayData] = useState<GameResultSheetData | null>(null);
+  const renderWinningGridIcon = useCallback(
+    () => <FruitArt fruit={resultWinningFruit} className="w-full h-full" />,
+    [resultWinningFruit]
+  );
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -518,8 +538,8 @@ function FruitGridGameInner({
   balanceRef.current = balance;
   const selectedChipRef = useRef(selectedChip);
   selectedChipRef.current = selectedChip;
-  const resultOverlayRef = useRef(resultOverlay);
-  resultOverlayRef.current = resultOverlay;
+  const showResultOverlayRef = useRef(showResultOverlay);
+  showResultOverlayRef.current = showResultOverlay;
   const onOpenRechargeRef = useRef(onOpenRecharge);
   onOpenRechargeRef.current = onOpenRecharge;
 
@@ -534,10 +554,10 @@ function FruitGridGameInner({
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const masterGainRef = useRef<GainNode | null>(null);
-  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const bgmControllerRef = useRef<FruitBgmController | null>(null);
   const syncIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const spinTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const resultIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const resultCloseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const balanceSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingBetBatchRef = useRef<Map<string, { epoch: number; fruitId: FruitId; amount: number }>>(new Map());
@@ -625,7 +645,7 @@ function FruitGridGameInner({
     }, ms);
   };
 
-  const ensureAudioCtx = () => {
+  const ensureAudioCtx = useCallback((): AudioContext | null => {
     if (!isMountedRef.current || isClosedRef.current) return null;
     try {
       if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
@@ -645,7 +665,7 @@ function FruitGridGameInner({
     } catch {
       return null;
     }
-  };
+  }, []);
 
   const playTone = (freq: number, dur: number, type: OscillatorType = 'sine', vol = 0.07, staggerMultiTap = false) => {
     if (!soundEnabledRef.current || !isMountedRef.current || isClosedRef.current) return;
@@ -794,9 +814,9 @@ function FruitGridGameInner({
       clearTimeout(spinTimeoutRef.current);
       spinTimeoutRef.current = null;
     }
-    if (resultIntervalRef.current) {
-      clearInterval(resultIntervalRef.current);
-      resultIntervalRef.current = null;
+    if (resultCloseTimeoutRef.current) {
+      clearTimeout(resultCloseTimeoutRef.current);
+      resultCloseTimeoutRef.current = null;
     }
     if (toastTimeoutRef.current) {
       clearTimeout(toastTimeoutRef.current);
@@ -810,13 +830,9 @@ function FruitGridGameInner({
       clearTimeout(balanceSyncTimerRef.current);
       balanceSyncTimerRef.current = null;
     }
-    if (bgmAudioRef.current) {
-      try {
-        bgmAudioRef.current.pause();
-        bgmAudioRef.current.currentTime = 0;
-        bgmAudioRef.current.src = '';
-      } catch {}
-      bgmAudioRef.current = null;
+    if (bgmControllerRef.current) {
+      bgmControllerRef.current.dispose();
+      bgmControllerRef.current = null;
     }
     try {
       if (masterGainRef.current && audioCtxRef.current) {
@@ -849,72 +865,30 @@ function FruitGridGameInner({
   }, [soundEnabled]);
 
   useEffect(() => {
-    musicEnabledRef.current = musicEnabled;
-    let effectActive = true;
-
-    if (!bgmAudioRef.current) {
-      const audio = new Audio('/audio/fruit_bgm.mp3');
-      audio.loop = true;
-      audio.preload = 'auto';
-      audio.volume = isSpinningRef.current ? 0.18 : 0.36;
-      bgmAudioRef.current = audio;
-    }
-
-    const audio = bgmAudioRef.current;
-    let unlockHandler: (() => void) | null = null;
-
-    const cleanupUnlock = () => {
-      if (unlockHandler) {
-        window.removeEventListener('pointerdown', unlockHandler, true);
-        window.removeEventListener('touchstart', unlockHandler, true);
-        window.removeEventListener('click', unlockHandler, true);
-        unlockHandler = null;
+    const ctrl = createFruitBgmController({
+      getAudioContext: ensureAudioCtx,
+      idleVolume: 0.36,
+      duckedVolume: 0.18,
+    });
+    bgmControllerRef.current = ctrl;
+    ctrl.setEnabled(musicEnabledRef.current);
+    ctrl.setDucked(isSpinningRef.current);
+    return () => {
+      ctrl.dispose();
+      if (bgmControllerRef.current === ctrl) {
+        bgmControllerRef.current = null;
       }
     };
+  }, [ensureAudioCtx]);
 
-    if (musicEnabled) {
-      const tryPlay = () => {
-        if (!effectActive || !musicEnabledRef.current || isClosedRef.current || !bgmAudioRef.current) {
-          return;
-        }
-        bgmAudioRef.current
-          .play()
-          .then(() => {
-            cleanupUnlock();
-          })
-          .catch(() => {
-            if (!unlockHandler && effectActive && !isClosedRef.current) {
-              unlockHandler = () => {
-                if (effectActive && musicEnabledRef.current && !isClosedRef.current && bgmAudioRef.current) {
-                  bgmAudioRef.current.play().then(cleanupUnlock).catch(() => {});
-                }
-              };
-              window.addEventListener('pointerdown', unlockHandler, { capture: true, passive: true });
-              window.addEventListener('touchstart', unlockHandler, { capture: true, passive: true });
-              window.addEventListener('click', unlockHandler, { capture: true, passive: true });
-            }
-          });
-      };
-
-      tryPlay();
-    } else {
-      cleanupUnlock();
-      try {
-        audio.pause();
-      } catch {}
-    }
-
-    return () => {
-      effectActive = false;
-      cleanupUnlock();
-    };
+  useEffect(() => {
+    musicEnabledRef.current = musicEnabled;
+    bgmControllerRef.current?.setEnabled(musicEnabled);
   }, [musicEnabled]);
 
   // Gently duck music volume during wheel spin so sound effects shine
   useEffect(() => {
-    if (bgmAudioRef.current) {
-      bgmAudioRef.current.volume = isSpinning ? 0.18 : 0.36;
-    }
+    bgmControllerRef.current?.setDucked(isSpinning);
   }, [isSpinning]);
 
   const handleClose = () => {
@@ -1042,7 +1016,7 @@ function FruitGridGameInner({
     };
   }, [currentUser?.id]);
 
-  const finishEpochSpin = (
+  const finishEpochSpin = async (
     epoch: number,
     winningFruit: FruitId,
     serverMeta?: {
@@ -1168,53 +1142,44 @@ function FruitGridGameInner({
       }));
     };
 
+    // Reconcile any late remote bets BEFORE opening sheet so Top 3 podium never mutates mid-animation
+    await syncFruitGridEpochBets(epoch);
+    if (!isMountedRef.current || isClosedRef.current) return;
+
     const podium = buildPodiumForEpoch();
+    const cycleNowMs = Date.now() % EPOCH_MS;
+    const remainingInEpoch = EPOCH_MS - cycleNowMs;
+    if (cycleNowMs < BETTING_MS || remainingInEpoch < 950) return;
 
-    const OVERLAY_DURATION_MS = Math.min(4000, Math.max(1200, EPOCH_MS - (Date.now() % EPOCH_MS) - 180));
+    const OVERLAY_DURATION_MS = Math.min(4000, Math.max(950, remainingInEpoch - 200));
     const overlayShownAt = Date.now();
-    const computeOverlayRemainingSec = () => {
-      const remainingMs = Math.max(0, OVERLAY_DURATION_MS - (Date.now() - overlayShownAt));
-      return Math.ceil(remainingMs / 1000);
-    };
+    const myBetStatus: 'no_bet' | 'win' | 'lose' =
+      totalBet === 0 ? 'no_bet' : winAmount > 0 ? 'win' : 'lose';
 
-    setResultOverlay({
+    if (resultCloseTimeoutRef.current) {
+      clearTimeout(resultCloseTimeoutRef.current);
+      resultCloseTimeoutRef.current = null;
+    }
+
+    setToastMsg(null);
+    setResultWinningFruit(winningFruit);
+    setResultOverlayData({
       round: currentRound,
-      winningFruit,
-      myTotalBet: totalBet,
+      shownAt: overlayShownAt,
+      durationMs: OVERLAY_DURATION_MS,
+      myBetStatus,
       myWinAmount: winAmount,
+      myTotalBet: totalBet,
       podium,
-      countdown: Math.max(1, Math.ceil(OVERLAY_DURATION_MS / 1000)),
     });
+    setShowResultOverlay(true);
 
-    // Reconcile any late remote bets from server so Top 3 podium never misses a player
-    syncFruitGridEpochBets(epoch).then(() => {
-      if (!isMountedRef.current || isClosedRef.current) return;
-      const freshPodium = buildPodiumForEpoch();
-      setResultOverlay((prev) => {
-        if (!prev || prev.round !== currentRound) return prev;
-        const same =
-          prev.podium.length === freshPodium.length &&
-          prev.podium.every((p, idx) => p.userId === freshPodium[idx]?.userId && p.winAmount === freshPodium[idx]?.winAmount);
-        return same ? prev : { ...prev, podium: freshPodium };
-      });
-    });
-
-    if (resultIntervalRef.current) clearInterval(resultIntervalRef.current);
-    resultIntervalRef.current = setInterval(() => {
-      if (!isMountedRef.current || isClosedRef.current) return;
-      const cycleNow = Date.now() % EPOCH_MS;
-      const elapsed = Date.now() - overlayShownAt;
-      if (cycleNow < BETTING_MS || elapsed >= OVERLAY_DURATION_MS) {
-        if (resultIntervalRef.current) {
-          clearInterval(resultIntervalRef.current);
-          resultIntervalRef.current = null;
-        }
-        setResultOverlay(null);
-        return;
+    resultCloseTimeoutRef.current = setTimeout(() => {
+      resultCloseTimeoutRef.current = null;
+      if (isMountedRef.current && !isClosedRef.current) {
+        setShowResultOverlay(false);
       }
-      const nextSec = Math.max(1, computeOverlayRemainingSec());
-      setResultOverlay((prev) => (prev && prev.countdown !== nextSec ? { ...prev, countdown: nextSec } : prev));
-    }, 250);
+    }, OVERLAY_DURATION_MS);
   };
 
   const triggerEpochSpin = async (epoch: number) => {
@@ -1225,7 +1190,7 @@ function FruitGridGameInner({
     }
     if (!isMountedRef.current || isClosedRef.current) return;
 
-    setResultOverlay(null);
+    setShowResultOverlay(false);
 
     setTimeout(() => {
       if (isMountedRef.current && !isClosedRef.current) {
@@ -1292,7 +1257,7 @@ function FruitGridGameInner({
 
       if (currentStep >= totalSteps) {
         spinTimeoutRef.current = setTimeout(() => {
-          finishEpochSpin(epoch, winner, serverSettleData || undefined);
+          void finishEpochSpin(epoch, winner, serverSettleData || undefined);
         }, 350);
         return;
       }
@@ -1328,18 +1293,22 @@ function FruitGridGameInner({
 
         if (isSpinningRef.current || lastBetPhaseEpochRef.current !== currentEpoch) {
           lastBetPhaseEpochRef.current = currentEpoch;
+          if (spinTimeoutRef.current) {
+            clearTimeout(spinTimeoutRef.current);
+            spinTimeoutRef.current = null;
+          }
+          if (resultCloseTimeoutRef.current) {
+            clearTimeout(resultCloseTimeoutRef.current);
+            resultCloseTimeoutRef.current = null;
+          }
           setIsSpinning(false);
           isSpinningRef.current = false;
-          setResultOverlay(null);
+          setShowResultOverlay(false);
           setHighlightedFruit(null);
           myBetsRef.current = {};
           setMyBets({});
           setOtherRealBets({});
           setRepeatedThisRound(false);
-          if (resultIntervalRef.current) {
-            clearInterval(resultIntervalRef.current);
-            resultIntervalRef.current = null;
-          }
         }
       } else {
         setTimer((prev) => (prev === 0 ? prev : 0));
@@ -1361,17 +1330,13 @@ function FruitGridGameInner({
                   ? serverFruit
                   : getEpochWinningFruit(currentEpoch);
                 setHighlightedFruit(winner);
-                syncFruitGridEpochBets(currentEpoch).then(() => {
-                  finishEpochSpin(currentEpoch, winner);
-                });
+                void finishEpochSpin(currentEpoch, winner);
               })
               .catch(() => {
                 if (!isMountedRef.current || isClosedRef.current) return;
                 const winner = getEpochWinningFruit(currentEpoch);
                 setHighlightedFruit(winner);
-                syncFruitGridEpochBets(currentEpoch).then(() => {
-                  finishEpochSpin(currentEpoch, winner);
-                });
+                void finishEpochSpin(currentEpoch, winner);
               });
           }
         }
@@ -1388,7 +1353,8 @@ function FruitGridGameInner({
 
   // Place bet on one of the 8 fruits (max 6 unique tiles per round)
   const handlePlaceBet = useCallback((fruitId: FruitId) => {
-    if (isSpinningRef.current || resultOverlayRef.current) return;
+    if (isSpinningRef.current || showResultOverlayRef.current) return;
+    bgmControllerRef.current?.nudgeResume();
 
     const currentBets = myBetsRef.current;
     const chip = selectedChipRef.current;
@@ -1428,7 +1394,8 @@ function FruitGridGameInner({
 
   // Repeat previous round bet once per round
   const handleRepeatBet = () => {
-    if (isSpinning || isSpinningRef.current || resultOverlay) return;
+    if (isSpinning || isSpinningRef.current || showResultOverlay) return;
+    bgmControllerRef.current?.nudgeResume();
     if (repeatedThisRound) {
       showToast('يمكنك استخدام زر الإعادة مرة واحدة فقط في كل جولة');
       return;
@@ -1636,7 +1603,7 @@ function FruitGridGameInner({
                 <button
                   type="button"
                   onClick={handleRepeatBet}
-                  disabled={isSpinning || Boolean(resultOverlay)}
+                  disabled={isSpinning || showResultOverlay}
                   title="تكرار رهان الجولة السابقة"
                   className={`absolute left-0 top-1/2 -translate-y-1/2 z-20 px-2.5 py-1 rounded-xl border transition-all cursor-pointer flex items-center gap-1 text-[10.5px] font-black shadow-md ${
                     lastRoundBets && !repeatedThisRound && !isSpinning
@@ -1663,7 +1630,7 @@ function FruitGridGameInner({
                           title="العد التنازلي الموحد للجولة"
                           className="relative aspect-square rounded-2xl bg-gradient-to-b from-[#6B1124] via-[#4C0917] to-[#32040E] flex flex-col items-center justify-center shadow-[0_6px_18px_rgba(0,0,0,0.55)]"
                         >
-                          <MarqueeBulbsFrame variant="red" activePulse={!isPerformanceMode} />
+                          <MarqueeBulbsFrame variant="red" activePulse={!isPerformanceMode && !showResultOverlay} />
                           <SevenSegmentTimer value={timer} isSpinning={isSpinning} />
                         </div>
                       );
@@ -1678,8 +1645,8 @@ function FruitGridGameInner({
                         myBetOnTile={myBets[slot] || 0}
                         otherBetOnTile={otherRealBets[slot] || 0}
                         isHighlighted={highlightedFruit === slot}
-                        disabled={isSpinning || Boolean(resultOverlay)}
-                        activePulse={!isPerformanceMode}
+                        disabled={isSpinning || showResultOverlay}
+                        activePulse={!isPerformanceMode && !showResultOverlay}
                         onPlaceBet={handlePlaceBet}
                       />
                     );
@@ -1710,6 +1677,7 @@ function FruitGridGameInner({
                       key={chip.value}
                       type="button"
                       onClick={() => {
+                        bgmControllerRef.current?.nudgeResume();
                         selectedChipRef.current = chip.value;
                         setSelectedChip(chip.value);
                         playTone(600, 0.045, 'sine', 0.05);
@@ -1780,145 +1748,15 @@ function FruitGridGameInner({
           )}
         </AnimatePresence>
 
-        {/* End-of-Round Winner & Top 3 Podium Overlay */}
-        <AnimatePresence>
-          {resultOverlay && (
-            <motion.div
-              initial={{ y: '100%' }}
-              animate={{ y: 0 }}
-              exit={{ y: '100%' }}
-              transition={{ type: 'tween', duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-              className="absolute inset-x-0 bottom-0 h-[70%] z-30 bg-gradient-to-b from-[#3A148A] via-[#2B0C6B] to-[#1B0648] rounded-t-[26px] border-t border-white/25 shadow-[0_-18px_45px_rgba(0,0,0,0.75)] flex flex-col justify-between overflow-hidden"
-            >
-              {/* Header Bar */}
-              <div className="relative px-4 py-2 bg-gradient-to-r from-[#5D24C7] via-[#7636E8] to-[#5D24C7] flex items-center justify-center shrink-0">
-                <span className="text-xs font-black text-white">
-                  الجولة <span className="text-[#FDE047] tabular-nums">{resultOverlay.round}</span> من اليوم
-                </span>
-                <span
-                  dir="ltr"
-                  className="absolute left-4 text-xs font-bold text-white/85 tabular-nums"
-                >
-                  {resultOverlay.countdown}s
-                </span>
-              </div>
-
-              {/* Winning Fruit + Player Outcome */}
-              <div className="flex flex-col items-center justify-center gap-1.5 pt-1 px-4">
-                <div className="w-16 h-16 rounded-2xl bg-[radial-gradient(circle_at_50%_40%,#24155A_0%,#0B0624_82%)] border-2 border-[#FDE047]/65 shadow-[0_6px_18px_rgba(0,0,0,0.6),0_0_18px_rgba(250,204,21,0.3)] flex items-center justify-center p-1">
-                  <FruitArt fruit={resultOverlay.winningFruit} className="w-full h-full" />
-                </div>
-
-                {resultOverlay.myTotalBet === 0 ? (
-                  <p className="text-xs sm:text-sm font-black text-white/95">لم تشارك في هذه الجولة</p>
-                ) : resultOverlay.myWinAmount > 0 ? (
-                  <div className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-[#FDE047]">
-                    <span>ربحت</span>
-                    <span className="tabular-nums">+{resultOverlay.myWinAmount.toLocaleString('en-US')}</span>
-                    <GoldDiamondIcon className="w-4 h-4" />
-                  </div>
-                ) : (
-                  <p className="text-xs sm:text-sm font-bold text-rose-300">
-                    خسرت {resultOverlay.myTotalBet.toLocaleString('en-US')} هذه الجولة
-                  </p>
-                )}
-              </div>
-
-              {/* Divider */}
-              <div className="px-6 flex items-center gap-3">
-                <div className="flex-1 h-px bg-white/15" />
-                <span className="text-[10.5px] font-bold text-white/75">الفائز الأكبر في هذه الجولة</span>
-                <div className="flex-1 h-px bg-white/15" />
-              </div>
-
-              {/* Top 3 Real Winners Podium (ZERO fake bots or losers) */}
-              {resultOverlay.podium.length === 0 ? (
-                <div className="px-4 pb-5 pt-2 flex flex-col items-center justify-center text-center gap-1">
-                  <span className="text-xs font-bold text-white/60">لا يوجد فائز في هذه الجولة</span>
-                </div>
-              ) : (
-                <div
-                  dir="ltr"
-                  className={`px-4 pb-3.5 pt-1 grid gap-2 items-end ${
-                    resultOverlay.podium.length === 1
-                      ? 'grid-cols-1 max-w-[140px] mx-auto'
-                      : resultOverlay.podium.length === 2
-                      ? 'grid-cols-2 max-w-[260px] mx-auto'
-                      : 'grid-cols-3'
-                  }`}
-                >
-                  {(resultOverlay.podium.length === 3
-                    ? [resultOverlay.podium[2], resultOverlay.podium[0], resultOverlay.podium[1]]
-                    : resultOverlay.podium
-                  ).map((p) => {
-                    const isFirst = p.rank === 1;
-                    const isSecond = p.rank === 2;
-                    const didWin = p.winAmount > 0;
-                    const ringColor = isFirst
-                      ? 'border-[#FACC15]'
-                      : isSecond
-                      ? 'border-[#CBD5E1]'
-                      : 'border-[#F59E0B]';
-                    const ribbonBg = isFirst
-                      ? 'bg-[#FACC15] text-[#280861]'
-                      : isSecond
-                      ? 'bg-[#94A3B8] text-[#0F172A]'
-                      : 'bg-[#D97706] text-white';
-
-                    return (
-                      <div
-                        key={p.userId}
-                        className={`flex flex-col items-center gap-0.5 ${
-                          isFirst && resultOverlay.podium.length === 3 ? '-translate-y-2' : ''
-                        }`}
-                      >
-                        <span
-                          className={`text-xs leading-none ${
-                            isFirst ? 'text-[#FACC15]' : isSecond ? 'text-slate-300' : 'text-amber-500'
-                          }`}
-                        >
-                          👑
-                        </span>
-                        <div className="relative">
-                          <div
-                            className={`w-11 h-11 rounded-full border-2 ${ringColor} bg-[#1A0847] overflow-hidden flex items-center justify-center shadow-lg`}
-                          >
-                            {p.avatar ? (
-                              <img
-                                src={p.avatar}
-                                alt={p.name}
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <span className="text-xs font-black text-amber-200">{p.initials}</span>
-                            )}
-                          </div>
-                          <span
-                            className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 px-1.5 py-[1px] rounded-full text-[9px] font-black leading-none shadow ${ribbonBg}`}
-                          >
-                            {p.rank}
-                          </span>
-                        </div>
-                        <span className={`text-[11px] font-black mt-1 truncate max-w-full ${p.isSelf ? 'text-[#FDE047]' : 'text-white'}`}>
-                          {p.isSelf ? `${p.name} (أنت)` : p.name}
-                        </span>
-                        <div
-                          className={`flex items-center gap-1 text-[10px] font-black tabular-nums ${
-                            didWin ? 'text-[#FDE047]' : 'text-white/75'
-                          }`}
-                        >
-                          <span>{didWin ? `+${formatCompact(p.winAmount)}` : formatCompact(p.totalBet)}</span>
-                          <GoldDiamondIcon className="w-3 h-3" />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* End-of-Round Winner & Top 3 Podium Overlay (GPU-composited enter/exit sheet) */}
+        <GameResultSheet
+          open={showResultOverlay}
+          data={resultOverlayData}
+          theme={FRUIT_GRID_RESULT_THEME}
+          renderWinningIcon={renderWinningGridIcon}
+          renderCurrencyIcon={renderFruitGridDiamond}
+          formatCompact={formatCompact}
+        />
 
         {/* Rules & Multipliers Modal */}
         <AnimatePresence>

@@ -60,6 +60,11 @@ const SVGA_SCENE_URLS: Partial<Record<ShowcaseSceneType, string>> = {
   warrior_chariot_svga: '/svga/gifts/golden_warrior_chariot.svga',
   cash_gun_svga: '/svga/gifts/rich_cash_gun.svga',
   roaring_lion_svga: '/svga/gifts/roaring_golden_lion.svga',
+  cp_perfume_svga: '/svga/gifts/cp_perfume.svga',
+  rose_bouquet_svga: '/svga/gifts/rose_bouquet.svga',
+  twin_hearts_cp_svga: '/svga/gifts/twin_hearts_cp.svga',
+  love_roadster_svga: '/svga/gifts/love_roadster.svga',
+  cp_castle_svga: '/svga/gifts/cp_castle.svga',
 };
 
 const ALPHA_VIDEO_SCENE_URLS: Partial<Record<ShowcaseSceneType, string>> = ALPHA_VIDEO_GIFT_SCENE_URLS;
@@ -76,8 +81,6 @@ const SVGA_VIEWBOX_FIXES: Partial<
 > = {
   // All 133 lion frames span x=[-82.7..832.7], y=[0..1626.4] inside 750x1624 (both sides cropped)
   roaring_lion_svga: { width: 916, height: 1626, dx: 83, dy: 0 },
-  // All 45 rose frames span x=[-81.5..831.5], y=[0..1624] inside 750x1624 (both sides cropped)
-  velvet_rose_svga: { width: 914, height: 1624, dx: 82, dy: 0 },
   // Winged lion's wings extend to x=903 during hero roar frames inside 750x1334
   lion_svga: { width: 920, height: 1334, dx: 15, dy: 0 },
   // Dragon outer glow/wings extend to x=[-28.7..431.3], y=[39..435] inside 400x400
@@ -268,7 +271,11 @@ function getGiftVeilColors(scene: ShowcaseSceneType): { accentHex: string; secon
     scene === 'dream_wedding_svga' ||
     scene === 'diamond_ring_svga' ||
     scene === 'pearl_necklace_svga' ||
-    scene === 'wedding_dress_svga'
+    scene === 'wedding_dress_svga' ||
+    scene === 'cp_perfume_svga' ||
+    scene === 'rose_bouquet_svga' ||
+    scene === 'twin_hearts_cp_svga' ||
+    scene === 'love_roadster_svga'
   ) {
     return { accentHex: '#F43F5E', secondaryHex: '#4C0519' };
   }

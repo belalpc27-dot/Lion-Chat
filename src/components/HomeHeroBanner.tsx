@@ -157,6 +157,7 @@ export const HomeHeroBanner: React.FC<HomeHeroBannerProps> = ({
     <div
       dir="ltr"
       data-no-ptr="true"
+      data-no-tab-swipe={allBanners.length > 1 ? 'true' : undefined}
       className="-mx-1.5 relative rounded-2xl p-[2px] border border-[#FFFBEB]/80 border-b-[3.5px] border-b-[#92400E] shadow-[0_4px_0_rgba(146,64,14,0.24),0_8px_18px_rgba(91,33,182,0.16),inset_0_1px_0_rgba(255,255,255,0.8)] cursor-grab active:cursor-grabbing touch-pan-y select-none"
       style={{
         background: 'linear-gradient(155deg, #FFFBEB 0%, #FDE047 28%, #D97706 72%, #92400E 100%)',

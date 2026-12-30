@@ -54,7 +54,12 @@ export type ShowcaseSceneType =
   | 'thunder_dragon_alpha'
   | 'warrior_chariot_svga'
   | 'cash_gun_svga'
-  | 'roaring_lion_svga';
+  | 'roaring_lion_svga'
+  | 'cp_perfume_svga'
+  | 'rose_bouquet_svga'
+  | 'twin_hearts_cp_svga'
+  | 'love_roadster_svga'
+  | 'cp_castle_svga';
 
 export interface GiftItem {
   id: string;
@@ -553,7 +558,7 @@ export const GIFTS_CATALOG: GiftItem[] = [
     specialTag: 'حظ ×500'
   },
 
-  // 3. CP (Romance — Exclusive Couple & Love SVGA Gifts)
+  // 3. CP (Romance — 12 Curated Couple & Love SVGA Gifts ordered simplest to strongest)
   {
     id: 'kiss_love',
     name: 'قبلة الحب',
@@ -596,22 +601,22 @@ export const GIFTS_CATALOG: GiftItem[] = [
   },
   {
     id: 'diamond_heart_cp',
-    name: 'قلب الألماس',
+    name: 'عطر القلوب',
     price: 520000,
     category: 'cp',
     badge: 'diamond',
     effectType: 'hearts',
-    cinematicScene: 'romance_petals',
-    specialTag: 'CP'
+    cinematicScene: 'cp_perfume_svga',
+    specialTag: 'SVGA'
   },
   {
     id: 'rose_bouquet',
-    name: 'هلال وزهور اللوتس',
+    name: 'باقة العشق',
     price: 880000,
     category: 'cp',
     badge: 'magic',
     effectType: 'petal_storm',
-    cinematicScene: 'moon_lotus_svga',
+    cinematicScene: 'rose_bouquet_svga',
     specialTag: 'SVGA'
   },
   {
@@ -626,13 +631,13 @@ export const GIFTS_CATALOG: GiftItem[] = [
   },
   {
     id: 'twin_rings',
-    name: 'خاتم التوأم الماسي',
+    name: 'توأم القلوب',
     price: 2500000,
     category: 'cp',
     badge: 'vip',
-    effectType: 'diamond_burst',
-    cinematicScene: 'diamond_ring_svga',
-    specialTag: 'SVGA'
+    effectType: 'hearts',
+    cinematicScene: 'twin_hearts_cp_svga',
+    specialTag: 'رومانسي'
   },
   {
     id: 'cp_ruby_ring',
@@ -641,38 +646,38 @@ export const GIFTS_CATALOG: GiftItem[] = [
     category: 'cp',
     badge: 'diamond',
     effectType: 'diamond_burst',
-    cinematicScene: 'romance_petals',
-    specialTag: 'رومانسي'
+    cinematicScene: 'diamond_ring_svga',
+    specialTag: 'ألماس'
   },
   {
     id: 'wedding_gown',
-    name: 'فستان الزفاف',
+    name: 'سيارة العشق',
     price: 8888000,
     category: 'cp',
     badge: 'vip',
     effectType: 'sparkle',
-    cinematicScene: 'wedding_dress_svga',
-    specialTag: 'زفاف'
+    cinematicScene: 'love_roadster_svga',
+    specialTag: 'فاخر'
   },
   {
     id: 'dream_wedding',
-    name: 'قوس الزفاف الملكي',
+    name: 'حفل الزفاف الملكي',
     price: 13140000,
     category: 'cp',
     badge: 'vip',
     effectType: 'fireworks',
     cinematicScene: 'dream_wedding_svga',
-    specialTag: 'ملكي'
+    specialTag: 'زفاف'
   },
   {
     id: 'astronaut_love',
-    name: 'عشاق الفضاء',
+    name: 'قصر العشاق الملكي',
     price: 25000000,
     category: 'cp',
     badge: 'vip',
-    effectType: 'galaxy',
-    cinematicScene: 'astronaut_svga',
-    specialTag: 'أسطوري'
+    effectType: 'crown_aura',
+    cinematicScene: 'cp_castle_svga',
+    specialTag: 'ملكي'
   },
 
   // 4. حقيبة الظهر (Free / Inventory Gifts)

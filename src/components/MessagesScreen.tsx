@@ -19,6 +19,7 @@ import {
 } from './RoyalPalaceDecor.tsx';
 import { CountryFlagBadge } from './CountryFlagDisplay.tsx';
 import { useAppI18n } from '../utils/i18n.tsx';
+import { useSmoothTabSwipe } from '../hooks/useSmoothTabSwipe.ts';
 
 interface MessagesScreenProps {
   privateChats: Record<string | number, { otherUser: any; messages: any[]; unreadCount: number }>;
@@ -100,20 +101,37 @@ export const MessagesScreen: React.FC<MessagesScreenProps> = React.memo(({
     });
   }, [privateChats]);
 
-  const filteredChats = useMemo(() => {
+  const {
+    containerRef: bodySwipeRef,
+    firstPaneRef: allPaneRef,
+    secondPaneRef: unreadPaneRef,
+  } = useSmoothTabSwipe<'all' | 'unread'>({
+    firstTab: 'all',
+    secondTab: 'unread',
+    activeTab,
+    dir,
+    isScreenActive: isTabActive,
+    onChangeTab: setActiveTab,
+    minDurationMs: 420,
+    maxDurationMs: 520,
+  });
+
+  const allFilteredChats = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return chatList;
     return chatList.filter((chat) => {
-      const matchesSearch =
-        !searchQuery.trim() ||
-        chat.otherUser?.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        String(chat.otherUser?.id || '').includes(searchQuery) ||
+      return (
+        chat.otherUser?.name?.toLowerCase().includes(q) ||
+        String(chat.otherUser?.id || '').includes(searchQuery.trim()) ||
         (chat.messages.length > 0 &&
-          chat.messages[chat.messages.length - 1]?.text?.toLowerCase().includes(searchQuery.toLowerCase()));
-
-      const matchesTab = activeTab === 'all' || (activeTab === 'unread' && (chat.unreadCount || 0) > 0);
-
-      return matchesSearch && matchesTab;
+          chat.messages[chat.messages.length - 1]?.text?.toLowerCase().includes(q))
+      );
     });
-  }, [chatList, searchQuery, activeTab]);
+  }, [chatList, searchQuery]);
+
+  const unreadFilteredChats = useMemo(() => {
+    return allFilteredChats.filter((chat) => (chat.unreadCount || 0) > 0);
+  }, [allFilteredChats]);
 
   const totalUnread = useMemo(() => {
     return chatList.reduce((acc, c) => acc + (c.unreadCount || 0), 0);
@@ -199,13 +217,9 @@ export const MessagesScreen: React.FC<MessagesScreenProps> = React.memo(({
         </div>
       </header>
 
-      {/* 2. SCROLLABLE BODY */}
-      <main
-        style={{ paddingBottom: 'calc(6.75rem + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))' }}
-        className="flex-1 overflow-y-auto px-3.5 pt-1 space-y-3 scrollbar-none relative z-10"
-      >
-        {/* Expandable Search Input */}
-        {showSearchBar && (
+      {/* Expandable Search Input (kept anchored cleanly above swipe panes) */}
+      {showSearchBar && (
+        <div className="px-3.5 pt-1 pb-2 shrink-0 z-20 relative">
           <div className="bg-white rounded-2xl px-3.5 py-2.5 border border-[#C4B5FD] shadow-xs flex items-center gap-2.5">
             <Search size={17} className="text-[#7C3AED] shrink-0" />
             <input
@@ -225,167 +239,196 @@ export const MessagesScreen: React.FC<MessagesScreenProps> = React.memo(({
               </button>
             )}
           </div>
-        )}
-
-        {/* Official System Rows */}
-        <div className="bg-gradient-to-b from-[#FFFFFF] to-[#FAF8FF] rounded-2xl border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] shadow-[0_4px_14px_rgba(124,58,237,0.08),inset_0_1px_0_#FFFFFF] divide-y divide-[#EEEAF8] overflow-hidden">
-          {/* 1. إعلان */}
-          <button
-            type="button"
-            onClick={() => setSelectedNotice('announcements')}
-            className="w-full px-3.5 py-3 flex items-center gap-3.5 hover:bg-[#F7F6FB] active:scale-[0.99] transition-all cursor-pointer text-start"
-          >
-            <EmeraldGoldCircleIcon>
-              <Bell size={22} className="fill-white/30 text-white" />
-            </EmeraldGoldCircleIcon>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between mb-0.5">
-                <span className="font-black text-sm text-[#1B1333]">إعلان</span>
-                <span className="text-[11px] text-[#7E729F] font-medium">الإدارة</span>
-              </div>
-              <p className="text-xs text-[#5B507A] truncate font-medium">
-                مكافآت الشحن وكبار الشخصيات والفعاليات الملكية تتجدد باستمرار
-              </p>
-            </div>
-          </button>
-
-          {/* 2. المساعد / خدمة العملاء */}
-          <button
-            type="button"
-            onClick={onOpenCustomerSupport}
-            className="w-full px-3.5 py-3 flex items-center gap-3.5 hover:bg-[#F7F6FB] active:scale-[0.99] transition-all cursor-pointer text-start"
-          >
-            <EmeraldGoldCircleIcon>
-              <Headphones size={22} className="text-white stroke-[2.2]" />
-            </EmeraldGoldCircleIcon>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between mb-0.5">
-                <span className="font-black text-sm text-[#1B1333]">المساعد · خدمة العملاء</span>
-                <span className="text-[11px] text-[#D97706] font-bold">متاح 24 ساعة</span>
-              </div>
-              <p className="text-xs text-[#5B507A] truncate font-medium">
-                تواصل مباشر مع فريق الدعم لأي استفسار أو مساعدة
-              </p>
-            </div>
-          </button>
-
-          {/* 3. سجل المكافأة */}
-          <button
-            type="button"
-            onClick={() => setSelectedNotice('gifts')}
-            className="w-full px-3.5 py-3 flex items-center gap-3.5 hover:bg-[#F7F6FB] active:scale-[0.99] transition-all cursor-pointer text-start"
-          >
-            <EmeraldGoldCircleIcon>
-              <Gift size={22} className="fill-white/25 text-white" />
-            </EmeraldGoldCircleIcon>
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center justify-between mb-0.5">
-                <span className="font-black text-sm text-[#1B1333]">سجل المكافأة والهدايا</span>
-                <span className="text-[11px] text-[#7E729F] font-medium">الهدايا</span>
-              </div>
-              <p className="text-xs text-[#5B507A] truncate font-medium">
-                سجل الهدايا الملكية وخواتم الـ CP المستلمة داخل الغرف
-              </p>
-            </div>
-          </button>
         </div>
+      )}
 
-        {/* Private Chat Conversations List */}
-        {filteredChats.length === 0 ? (
-          <div className="bg-gradient-to-b from-[#FFFFFF] to-[#FAF8FF] rounded-3xl p-7 border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] shadow-[0_4px_16px_rgba(124,58,237,0.08)] flex flex-col items-center justify-center text-center">
-            <div className="mb-3">
-              <EmeraldGoldCircleIcon>
-                <MessageSquare size={22} className="text-white" />
-              </EmeraldGoldCircleIcon>
-            </div>
-            <h4 className="font-black text-[#1B1333] text-sm mb-1">
-              {searchQuery ? 'لم يتم العثور على محادثات مطابقة' : 'لا توجد محادثات خاصة بعد'}
-            </h4>
-            <p className="text-xs text-[#5B507A] max-w-xs mb-4 leading-relaxed">
-              {searchQuery
-                ? 'تأكد من كتابة اسم الصديق أو المعرف بشكل صحيح.'
-                : 'تواصل مع الأصدقاء في الغرف الصوتية وابدأ محادثات خاصة بكل راحة وأمان!'}
-            </p>
-            <button
-              type="button"
-              onClick={onOpenExplore}
-              className="relative overflow-hidden bg-gradient-to-b from-[#FFFBEB] via-[#FDE047] via-[#F59E0B] to-[#B45309] border border-[#FFFBEB] ring-1 ring-inset ring-[#92400E]/30 border-b-[3px] border-b-[#78350F] shadow-[0_3px_0_rgba(120,53,15,0.32),0_5px_12px_rgba(217,119,6,0.28)] active:translate-y-[1.5px] text-[#451A03] font-black text-xs px-8 py-2.5 rounded-full transition-all cursor-pointer"
+      {/* 2. SWIPEABLE DUAL-PANE SCROLLABLE BODY */}
+      <div ref={bodySwipeRef} className="flex-1 relative overflow-hidden min-h-0 z-10">
+        {(['all', 'unread'] as const).map((paneTab) => {
+          const isUnreadPane = paneTab === 'unread';
+          const paneChats = isUnreadPane ? unreadFilteredChats : allFilteredChats;
+          const isActivePane = activeTab === paneTab;
+          return (
+            <div
+              key={paneTab}
+              ref={isUnreadPane ? unreadPaneRef : allPaneRef}
+              aria-hidden={!isActivePane}
+              data-subtab-active={isActivePane ? 'true' : 'false'}
+              className="absolute inset-0 swipe-subtab-pane flex flex-col z-10 overflow-hidden"
             >
-              <span className="pointer-events-none absolute top-[1.5px] inset-x-2 h-[38%] rounded-full bg-gradient-to-b from-white/75 to-white/10" />
-              <span className="relative z-10">استكشف الأصدقاء في الغرف</span>
-            </button>
-          </div>
-        ) : (
-          <div className="bg-gradient-to-b from-[#FFFFFF] to-[#FAF8FF] rounded-2xl border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] shadow-[0_4px_14px_rgba(124,58,237,0.08)] divide-y divide-[#EEEAF8] overflow-hidden">
-            {filteredChats.map((dm) => {
-              const lastMsg = dm.messages.length > 0 ? dm.messages[dm.messages.length - 1] : null;
-              const isUnread = (dm.unreadCount || 0) > 0;
-
-              return (
-                <div
-                  key={dm.otherUser?.id}
-                  onClick={() => onSelectChat(dm.otherUser.id)}
-                  className="px-3.5 py-3 flex items-center gap-3.5 cursor-pointer hover:bg-[#F7F6FB] active:scale-[0.99] transition-all group scroll-card"
-                >
-                  <div className="relative shrink-0">
-                    <SafeChatAvatar src={dm.otherUser?.avatar} name={dm.otherUser?.name} />
-                  </div>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between mb-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <h4
-                          data-no-translate={dm.otherUser?.name ? 'true' : undefined}
-                          className="font-black text-sm text-[#1B1333] truncate"
-                        >
-                          {dm.otherUser?.name || 'مستخدم Lion Chat'}
-                        </h4>
-                        {dm.otherUser?.country && (
-                          <span
-                            className="text-xs select-none inline-flex items-center"
-                            title={dm.otherUser.country.replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, '').trim() || dm.otherUser.country}
-                          >
-                            <CountryFlagBadge value={dm.otherUser.country} flagOnly />
-                          </span>
-                        )}
+              <main
+                style={{ paddingBottom: 'calc(6.75rem + var(--safe-bottom, env(safe-area-inset-bottom, 0px)))' }}
+                className="w-full h-full overflow-y-auto overscroll-y-contain px-3.5 pt-1 space-y-3 scrollbar-none relative"
+              >
+                {/* Official System Rows */}
+                <div className="bg-gradient-to-b from-[#FFFFFF] to-[#FAF8FF] rounded-2xl border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] shadow-[0_4px_14px_rgba(124,58,237,0.08),inset_0_1px_0_#FFFFFF] divide-y divide-[#EEEAF8] overflow-hidden">
+                  {/* 1. إعلان */}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNotice('announcements')}
+                    className="w-full px-3.5 py-3 flex items-center gap-3.5 hover:bg-[#F7F6FB] active:scale-[0.99] transition-all cursor-pointer text-start"
+                  >
+                    <EmeraldGoldCircleIcon>
+                      <Bell size={22} className="fill-white/30 text-white" />
+                    </EmeraldGoldCircleIcon>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between mb-0.5">
+                        <span className="font-black text-sm text-[#1B1333]">إعلان</span>
+                        <span className="text-[11px] text-[#7E729F] font-medium">الإدارة</span>
                       </div>
-
-                      <span className="text-[11px] text-[#7E729F] font-medium shrink-0 tabular-nums">
-                        {lastMsg
-                          ? new Date(lastMsg.timestamp).toLocaleTimeString(lang, {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })
-                          : 'الآن'}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <p className={`text-xs truncate ${isUnread ? 'text-[#1B1333] font-extrabold' : 'text-[#5B507A] font-medium'}`}>
-                        {lastMsg
-                          ? lastMsg.privateLuckyBag
-                            ? `🧧 ظرف حظ بقيمة ${Number(lastMsg.privateLuckyBag.netCoins || 0).toLocaleString('en-US')} عملة${lastMsg.privateLuckyBag.status === 'pending' ? ' · اضغط للفتح' : ' · تم الاستلام ✓'}`
-                            : lastMsg.relationshipInvite
-                            ? `💌 ظرف دعوة ${lastMsg.relationshipInvite.ringName || 'علاقة'}${lastMsg.relationshipInvite.status === 'pending' ? ' · اضغط للفتح' : ''}`
-                            : <span data-no-translate="true">{lastMsg.text}</span>
-                          : 'ابدأ المحادثة الخاصة والآمنة الآن...'}
+                      <p className="text-xs text-[#5B507A] truncate font-medium">
+                        مكافآت الشحن وكبار الشخصيات والفعاليات الملكية تتجدد باستمرار
                       </p>
-
-                      {isUnread ? (
-                        <span className="min-w-5 h-5 px-1.5 rounded-full bg-[#EF4444] text-white text-[10px] font-black flex items-center justify-center shrink-0 shadow-xs tabular-nums">
-                          {dm.unreadCount}
-                        </span>
-                      ) : (
-                        <ChevronLeft size={15} className="text-[#9E93BA] shrink-0 rtl-flip" />
-                      )}
                     </div>
-                  </div>
+                  </button>
+
+                  {/* 2. المساعد / خدمة العملاء */}
+                  <button
+                    type="button"
+                    onClick={onOpenCustomerSupport}
+                    className="w-full px-3.5 py-3 flex items-center gap-3.5 hover:bg-[#F7F6FB] active:scale-[0.99] transition-all cursor-pointer text-start"
+                  >
+                    <EmeraldGoldCircleIcon>
+                      <Headphones size={22} className="text-white stroke-[2.2]" />
+                    </EmeraldGoldCircleIcon>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between mb-0.5">
+                        <span className="font-black text-sm text-[#1B1333]">المساعد · خدمة العملاء</span>
+                        <span className="text-[11px] text-[#D97706] font-bold">متاح 24 ساعة</span>
+                      </div>
+                      <p className="text-xs text-[#5B507A] truncate font-medium">
+                        تواصل مباشر مع فريق الدعم لأي استفسار أو مساعدة
+                      </p>
+                    </div>
+                  </button>
+
+                  {/* 3. سجل المكافأة */}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNotice('gifts')}
+                    className="w-full px-3.5 py-3 flex items-center gap-3.5 hover:bg-[#F7F6FB] active:scale-[0.99] transition-all cursor-pointer text-start"
+                  >
+                    <EmeraldGoldCircleIcon>
+                      <Gift size={22} className="fill-white/25 text-white" />
+                    </EmeraldGoldCircleIcon>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between mb-0.5">
+                        <span className="font-black text-sm text-[#1B1333]">سجل المكافأة والهدايا</span>
+                        <span className="text-[11px] text-[#7E729F] font-medium">الهدايا</span>
+                      </div>
+                      <p className="text-xs text-[#5B507A] truncate font-medium">
+                        سجل الهدايا الملكية وخواتم الـ CP المستلمة داخل الغرف
+                      </p>
+                    </div>
+                  </button>
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </main>
+
+                {/* Private Chat Conversations List */}
+                {paneChats.length === 0 ? (
+                  <div className="bg-gradient-to-b from-[#FFFFFF] to-[#FAF8FF] rounded-3xl p-7 border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] shadow-[0_4px_16px_rgba(124,58,237,0.08)] flex flex-col items-center justify-center text-center">
+                    <div className="mb-3">
+                      <EmeraldGoldCircleIcon>
+                        <MessageSquare size={22} className="text-white" />
+                      </EmeraldGoldCircleIcon>
+                    </div>
+                    <h4 className="font-black text-[#1B1333] text-sm mb-1">
+                      {searchQuery
+                        ? 'لم يتم العثور على محادثات مطابقة'
+                        : isUnreadPane
+                        ? 'لا توجد رسائل غير مقروءة حالياً'
+                        : 'لا توجد محادثات خاصة بعد'}
+                    </h4>
+                    <p className="text-xs text-[#5B507A] max-w-xs mb-4 leading-relaxed">
+                      {searchQuery
+                        ? 'تأكد من كتابة اسم الصديق أو المعرف بشكل صحيح.'
+                        : isUnreadPane
+                        ? 'تمت قراءة جميع رسائلك الخاصة، يمكنك متابعة الدردشة مع أصدقائك!'
+                        : 'تواصل مع الأصدقاء في الغرف الصوتية وابدأ محادثات خاصة بكل راحة وأمان!'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onOpenExplore}
+                      className="relative overflow-hidden bg-gradient-to-b from-[#FFFBEB] via-[#FDE047] via-[#F59E0B] to-[#B45309] border border-[#FFFBEB] ring-1 ring-inset ring-[#92400E]/30 border-b-[3px] border-b-[#78350F] shadow-[0_3px_0_rgba(120,53,15,0.32),0_5px_12px_rgba(217,119,6,0.28)] active:translate-y-[1.5px] text-[#451A03] font-black text-xs px-8 py-2.5 rounded-full transition-all cursor-pointer"
+                    >
+                      <span className="pointer-events-none absolute top-[1.5px] inset-x-2 h-[38%] rounded-full bg-gradient-to-b from-white/75 to-white/10" />
+                      <span className="relative z-10">استكشف الأصدقاء في الغرف</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="bg-gradient-to-b from-[#FFFFFF] to-[#FAF8FF] rounded-2xl border border-[#E0D8F5] border-b-[3px] border-b-[#C4B5FD] shadow-[0_4px_14px_rgba(124,58,237,0.08)] divide-y divide-[#EEEAF8] overflow-hidden">
+                    {paneChats.map((dm) => {
+                      const lastMsg = dm.messages.length > 0 ? dm.messages[dm.messages.length - 1] : null;
+                      const isUnread = (dm.unreadCount || 0) > 0;
+
+                      return (
+                        <div
+                          key={dm.otherUser?.id}
+                          onClick={() => onSelectChat(dm.otherUser.id)}
+                          className="px-3.5 py-3 flex items-center gap-3.5 cursor-pointer hover:bg-[#F7F6FB] active:scale-[0.99] transition-all group scroll-card"
+                        >
+                          <div className="relative shrink-0">
+                            <SafeChatAvatar src={dm.otherUser?.avatar} name={dm.otherUser?.name} />
+                          </div>
+
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between mb-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <h4
+                                  data-no-translate={dm.otherUser?.name ? 'true' : undefined}
+                                  className="font-black text-sm text-[#1B1333] truncate"
+                                >
+                                  {dm.otherUser?.name || 'مستخدم Lion Chat'}
+                                </h4>
+                                {dm.otherUser?.country && (
+                                  <span
+                                    className="text-xs select-none inline-flex items-center"
+                                    title={dm.otherUser.country.replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, '').trim() || dm.otherUser.country}
+                                  >
+                                    <CountryFlagBadge value={dm.otherUser.country} flagOnly />
+                                  </span>
+                                )}
+                              </div>
+
+                              <span className="text-[11px] text-[#7E729F] font-medium shrink-0 tabular-nums">
+                                {lastMsg
+                                  ? new Date(lastMsg.timestamp).toLocaleTimeString(lang, {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })
+                                  : 'الآن'}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2">
+                              <p className={`text-xs truncate ${isUnread ? 'text-[#1B1333] font-extrabold' : 'text-[#5B507A] font-medium'}`}>
+                                {lastMsg
+                                  ? lastMsg.privateLuckyBag
+                                    ? `🧧 ظرف حظ بقيمة ${Number(lastMsg.privateLuckyBag.netCoins || 0).toLocaleString('en-US')} عملة${lastMsg.privateLuckyBag.status === 'pending' ? ' · اضغط للفتح' : ' · تم الاستلام ✓'}`
+                                    : lastMsg.relationshipInvite
+                                    ? `💌 ظرف دعوة ${lastMsg.relationshipInvite.ringName || 'علاقة'}${lastMsg.relationshipInvite.status === 'pending' ? ' · اضغط للفتح' : ''}`
+                                    : <span data-no-translate="true">{lastMsg.text}</span>
+                                  : 'ابدأ المحادثة الخاصة والآمنة الآن...'}
+                              </p>
+
+                              {isUnread ? (
+                                <span className="min-w-5 h-5 px-1.5 rounded-full bg-[#EF4444] text-white text-[10px] font-black flex items-center justify-center shrink-0 shadow-xs tabular-nums">
+                                  {dm.unreadCount}
+                                </span>
+                              ) : (
+                                <ChevronLeft size={15} className="text-[#9E93BA] shrink-0 rtl-flip" />
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </main>
+            </div>
+          );
+        })}
+      </div>
 
       {/* Notice Modal for Gifts and Announcements (portaled above bottom nav) */}
       {portalTarget && createPortal(
