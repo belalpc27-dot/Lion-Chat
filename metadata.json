@@ -1,0 +1,10 @@
+{
+  "name": "Lion Chat00",
+  "description": "تطبيق دردشة صوتية راقي للغرف والفعاليات مع نظام هدايا وعائلات",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,26 @@
+# استبدل api.yourdomain.com بنطاقك المربوط بعنوان IP الخاص بسيرفر Oracle Cloud
+api.yourdomain.com {
+	encode zstd gzip
+
+	# تمرير فوري لاتصالات الصوت والـ WebSocket بدون تخزين مؤقت (Low-Latency)
+	@websockets {
+		header Connection *Upgrade*
+		header Upgrade websocket
+	}
+	reverse_proxy @websockets 127.0.0.1:3000 {
+		flush_interval -1
+	}
+
+	reverse_proxy 127.0.0.1:3000 {
+		header_up X-Real-IP {remote_host}
+	}
+
+	# رؤوس أمان لحماية التطبيق
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}

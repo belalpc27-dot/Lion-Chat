@@ -1,0 +1,529 @@
+{
+  "entities": {
+    "UserGoogleSession": {
+      "title": "UserGoogleSession",
+      "description": "Authenticated Google user profile metadata and synced private Lion Chat profile state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name from Google account.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "HTTPS profile image URL from Google account.",
+          "maxLength": 512
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["google"],
+          "description": "Authentication provider identifier."
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "description": "Whether the Google email is verified."
+        },
+        "lionUserId": {
+          "type": "integer",
+          "description": "Numeric Lion Chat account ID linked to this Google user."
+        },
+        "appProfile": {
+          "type": "object",
+          "description": "Private synced Lion Chat profile attributes (country, gender, bio, equipped items, coins)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user record was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest update."
+        }
+      },
+      "required": ["uid", "email", "displayName", "provider", "emailVerified", "createdAt", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted Firestore admin membership marker keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "AppThemeConfig": {
+      "title": "AppThemeConfig",
+      "description": "Global application visual theme configuration.",
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "enum": ["theme"]
+        },
+        "theme": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["key", "theme", "isPublic", "updatedByUid", "updatedAt"]
+    },
+    "BannerItem": {
+      "title": "BannerItem",
+      "description": "Promotional banner displayed on the Home and Moments screens.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 350000
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "link": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "image", "isPublic", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CustomButtonItem": {
+      "title": "CustomButtonItem",
+      "description": "Room game/action button item managed by the owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 250000
+        },
+        "actionUrl": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "image", "isPublic", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CustomEmojiItem": {
+      "title": "CustomEmojiItem",
+      "description": "Custom seat reaction emoji added by the owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "svg": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120000
+        },
+        "staticSvg": {
+          "type": "string",
+          "maxLength": 120000
+        },
+        "duration": {
+          "type": "integer"
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "svg", "isPublic", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CustomEntranceItem": {
+      "title": "CustomEntranceItem",
+      "description": "Custom room entrance animation item managed by the owner.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "videoUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "previewImage": {
+          "type": "string",
+          "maxLength": 250000
+        },
+        "price": {
+          "type": "integer"
+        },
+        "durationDays": {
+          "type": "integer"
+        },
+        "videoEffect": {
+          "type": "object"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "videoUrl", "price", "isPublic", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "VoiceRoom": {
+      "title": "VoiceRoom",
+      "description": "Persistent public voice chat room metadata (strictly non-PII).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300000
+        },
+        "background": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400000
+        },
+        "ownerId": {
+          "type": "integer"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "maxSeats": {
+          "type": "integer"
+        },
+        "country": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "levelBadge": {
+          "type": "integer"
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "lockReason": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "freeMicMode": {
+          "type": "boolean"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "name", "description", "mode", "image", "background", "ownerId", "ownerUid", "isPublic", "createdAt", "updatedAt"]
+    },
+    "MomentPostRecord": {
+      "title": "MomentPostRecord",
+      "description": "Public social moment post with bounded likes and comments.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "integer"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "authorAvatar": {
+          "type": "string",
+          "maxLength": 180000
+        },
+        "authorVipLevel": {
+          "type": "integer"
+        },
+        "authorLevel": {
+          "type": "integer"
+        },
+        "authorCountry": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "roomId": {
+          "type": "integer"
+        },
+        "roomName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "likes": {
+          "type": "array"
+        },
+        "comments": {
+          "type": "array"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "authorId", "authorUid", "authorName", "text", "likes", "comments", "isPublic", "createdAtMs", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserGoogleSession"
+      },
+      "description": "Private per-user Google authentication metadata and synced Lion Chat profile; readable and writable strictly by the owning verified user or admin."
+    },
+    "/admins/{userId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Trusted admin marker documents."
+    },
+    "/app_config/{configId}": {
+      "schema": {
+        "$ref": "#/entities/AppThemeConfig"
+      },
+      "description": "Public theme configuration document (/app_config/theme); publicly readable via get, writable only by verified admin."
+    },
+    "/banners/{bannerId}": {
+      "schema": {
+        "$ref": "#/entities/BannerItem"
+      },
+      "description": "Promotional banners displayed on Home and Moments; publicly queryable where isPublic == true, writable only by verified admin."
+    },
+    "/custom_buttons/{buttonId}": {
+      "schema": {
+        "$ref": "#/entities/CustomButtonItem"
+      },
+      "description": "Owner-configured room buttons/games; publicly queryable where isPublic == true, writable only by verified admin."
+    },
+    "/custom_emojis/{emojiId}": {
+      "schema": {
+        "$ref": "#/entities/CustomEmojiItem"
+      },
+      "description": "Owner-configured custom seat emojis; publicly queryable where isPublic == true, writable only by verified admin."
+    },
+    "/custom_entrances/{entranceId}": {
+      "schema": {
+        "$ref": "#/entities/CustomEntranceItem"
+      },
+      "description": "Owner-configured custom entrance effects; publicly queryable where isPublic == true, writable only by verified admin."
+    },
+    "/rooms/{roomId}": {
+      "schema": {
+        "$ref": "#/entities/VoiceRoom"
+      },
+      "description": "Persistent voice chat rooms; publicly queryable where isPublic == true, created by verified users, updated/deleted by room owner or verified admin."
+    },
+    "/moments/{momentId}": {
+      "schema": {
+        "$ref": "#/entities/MomentPostRecord"
+      },
+      "description": "Public Moments feed posts; publicly queryable where isPublic == true, created by verified users, deleted by author or admin."
+    }
+  }
+}

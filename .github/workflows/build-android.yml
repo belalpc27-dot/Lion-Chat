@@ -1,0 +1,154 @@
+name: Build Lion Chat Android (Capacitor)
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: 'Live HTTPS API origin of Lion Chat'
+        required: false
+        default: 'https://lionchat00.ai.studio'
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'capacitor.config.json'
+      - 'scripts/**'
+      - '.github/workflows/build-android.yml'
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Ensure Android SDK 34 & licenses
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Install ImageMagick for crisp app icons
+        run: sudo apt-get update && sudo apt-get install -y imagemagick
+
+      - name: Check optional Play Store keystore secrets
+        id: keystore_check
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build full offline-ready web bundle with ALL app assets
+        env:
+          VITE_APP_SERVER_ORIGIN: ${{ github.event.inputs.app_url || 'https://lionchat00.ai.studio' }}
+        run: |
+          if ! npm ci --no-audit --no-fund; then
+            echo "package-lock.json is out of sync with package.json; falling back to npm install"
+            npm install --no-audit --no-fund
+          fi
+          npx vite build
+          node scripts/build-capacitor-bundle.mjs
+          du -sh dist
+
+      - name: Assemble Capacitor Android project with bundled dist/
+        run: |
+          mkdir -p /tmp/cap-build/public
+          cp capacitor.config.json /tmp/cap-build/
+          if [ -f "google-services.json" ]; then cp google-services.json /tmp/cap-build/; fi
+          cp -r dist /tmp/cap-build/dist
+          cp -r scripts /tmp/cap-build/
+          for f in pwa-192x192.png pwa-512x512.png pwa-maskable-512x512.png; do
+            if [ -f "public/$f" ]; then cp "public/$f" /tmp/cap-build/public/; fi
+          done
+          cd /tmp/cap-build
+          npm init -y
+          npm install --no-audit --no-fund @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0
+          npx cap add android
+          node scripts/prepare-capacitor-android.mjs
+          npx cap sync android
+
+      - name: Build Fast Release APK (Ready to install directly on Android)
+        working-directory: /tmp/cap-build/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Print APK SHA-1 & SHA-256 for Firebase Native Google Sign-In
+        run: |
+          CERT_INFO="$(keytool -printcert -jarfile /tmp/cap-build/android/app/build/outputs/apk/release/app-release.apk 2>/dev/null | grep -E 'SHA1:|SHA256:' || true)"
+          echo "$CERT_INFO"
+          {
+            echo "### APK Signing Fingerprints (for Firebase Android OAuth)"
+            echo '```'
+            echo "$CERT_INFO"
+            echo '```'
+            echo "Package Name: \`studio.ai.lionchat00.app\`"
+            echo "Add this SHA-1 in Firebase Console -> Project Settings -> Your Android app so Google's native account picker pops up directly inside the app."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload LionChat APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LionChat-Android-APK
+          path: /tmp/cap-build/android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 30
+
+      - name: Build Signed Release AAB (Optional - when Play Store keystore secrets are added)
+        if: steps.keystore_check.outputs.enabled == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        working-directory: /tmp/cap-build/android
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > app/release.jks
+          ./gradlew bundleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$(pwd)/app/release.jks" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASS"
+          rm -f app/release.jks
+
+      - name: Upload Play Store AAB artifact
+        if: steps.keystore_check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: LionChat-GooglePlay-AAB
+          path: /tmp/cap-build/android/app/build/outputs/bundle/release/app-release.aab
+          retention-days: 30

@@ -1,0 +1,28 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "studio.ai.lionchat00.app",
+      "sha256_cert_fingerprints": [
+        "59:BD:C4:0D:55:E9:38:C1:AB:B5:33:1F:3E:F4:A3:37:04:E9:ED:3B:51:C9:BC:1F:5D:23:C6:DE:76:DC:42:AF",
+        "3C:B4:D2:6B:EC:44:C6:A4:21:67:69:E5:DA:E3:72:4A:B9:74:FE:3F:B1:ED:E1:73:5F:6F:9C:35:5C:3B:6E:F5"
+      ]
+    }
+  },
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "studio.ai.lionchat00.twa",
+      "sha256_cert_fingerprints": [
+        "59:BD:C4:0D:55:E9:38:C1:AB:B5:33:1F:3E:F4:A3:37:04:E9:ED:3B:51:C9:BC:1F:5D:23:C6:DE:76:DC:42:AF",
+        "3C:B4:D2:6B:EC:44:C6:A4:21:67:69:E5:DA:E3:72:4A:B9:74:FE:3F:B1:ED:E1:73:5F:6F:9C:35:5C:3B:6E:F5"
+      ]
+    }
+  }
+]

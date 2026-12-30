@@ -1,0 +1,413 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'belalpc27@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidAppProfileMap(p) {
+      return p is map &&
+        p.keys().hasOnly([
+          'name', 'avatar', 'country', 'gender', 'bio', 'birthDate',
+          'hasCompletedProfile', 'coins', 'level', 'vipLevel',
+          'wealthXp', 'charismaXp', 'equippedFrameId', 'equippedEntranceId',
+          'equippedBubbleId', 'equippedBackgroundId', 'ownedFrameIds',
+          'ownedEntranceIds', 'ownedBubbleIds', 'ownedBackgroundIds',
+          'followingIds', 'blockedUserIds'
+        ]) &&
+        (!('name' in p) || (p.name is string && p.name.size() <= 80)) &&
+        (!('avatar' in p) || (p.avatar is string && p.avatar.size() <= 180000)) &&
+        (!('country' in p) || (p.country is string && p.country.size() <= 80)) &&
+        (!('gender' in p) || (p.gender is string && p.gender.size() <= 20)) &&
+        (!('bio' in p) || (p.bio is string && p.bio.size() <= 300)) &&
+        (!('birthDate' in p) || (p.birthDate is string && p.birthDate.size() <= 30)) &&
+        (!('hasCompletedProfile' in p) || p.hasCompletedProfile is bool) &&
+        (!('coins' in p) || p.coins is int) &&
+        (!('level' in p) || p.level is int) &&
+        (!('vipLevel' in p) || p.vipLevel is int) &&
+        (!('wealthXp' in p) || p.wealthXp is int) &&
+        (!('charismaXp' in p) || p.charismaXp is int) &&
+        (!('equippedFrameId' in p) || p.equippedFrameId == null || (p.equippedFrameId is string && p.equippedFrameId.size() <= 128)) &&
+        (!('equippedEntranceId' in p) || p.equippedEntranceId == null || (p.equippedEntranceId is string && p.equippedEntranceId.size() <= 128)) &&
+        (!('equippedBubbleId' in p) || p.equippedBubbleId == null || (p.equippedBubbleId is string && p.equippedBubbleId.size() <= 128)) &&
+        (!('equippedBackgroundId' in p) || p.equippedBackgroundId == null || (p.equippedBackgroundId is string && p.equippedBackgroundId.size() <= 128)) &&
+        (!('ownedFrameIds' in p) || (p.ownedFrameIds is list && p.ownedFrameIds.size() <= 100 && (p.ownedFrameIds.size() == 0 || p.ownedFrameIds[0] is string))) &&
+        (!('ownedEntranceIds' in p) || (p.ownedEntranceIds is list && p.ownedEntranceIds.size() <= 100 && (p.ownedEntranceIds.size() == 0 || p.ownedEntranceIds[0] is string))) &&
+        (!('ownedBubbleIds' in p) || (p.ownedBubbleIds is list && p.ownedBubbleIds.size() <= 100 && (p.ownedBubbleIds.size() == 0 || p.ownedBubbleIds[0] is string))) &&
+        (!('ownedBackgroundIds' in p) || (p.ownedBackgroundIds is list && p.ownedBackgroundIds.size() <= 100 && (p.ownedBackgroundIds.size() == 0 || p.ownedBackgroundIds[0] is string))) &&
+        (!('followingIds' in p) || (p.followingIds is list && p.followingIds.size() <= 500 && (p.followingIds.size() == 0 || p.followingIds[0] is int))) &&
+        (!('blockedUserIds' in p) || (p.blockedUserIds is list && p.blockedUserIds.size() <= 500 && (p.blockedUserIds.size() == 0 || p.blockedUserIds[0] is int)));
+    }
+
+    function isValidUserGoogleSession(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'provider', 'emailVerified', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'provider', 'emailVerified', 'lionUserId', 'appProfile', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.email == request.auth.token.email &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 512)) &&
+        data.provider is string && data.provider == 'google' &&
+        data.emailVerified is bool && data.emailVerified == true &&
+        (!('lionUserId' in data) || (data.lionUserId is int && data.lionUserId > 0)) &&
+        (!('appProfile' in data) || isValidAppProfileMap(data.appProfile)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAppThemeConfig(data, configId) {
+      return configId == 'theme' &&
+        data.keys().hasAll(['key', 'theme', 'isPublic', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['key', 'theme', 'isPublic', 'updatedByUid', 'updatedAt']) &&
+        data.key is string && data.key == 'theme' &&
+        data.theme is string && data.theme.size() >= 1 && data.theme.size() <= 40 && data.theme.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.isPublic is bool &&
+        isValidId(data.updatedByUid) && data.updatedByUid == request.auth.uid &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBannerItem(data, bannerId) {
+      return data.keys().hasAll(['id', 'image', 'isPublic', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'image', 'title', 'link', 'sortOrder', 'isPublic', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id == bannerId &&
+        data.image is string && data.image.size() >= 1 && data.image.size() <= 350000 &&
+        (!('title' in data) || (data.title is string && data.title.size() <= 120)) &&
+        (!('link' in data) || (data.link is string && data.link.size() <= 512)) &&
+        (!('sortOrder' in data) || data.sortOrder is int) &&
+        data.isPublic is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomButtonItem(data, buttonId) {
+      return data.keys().hasAll(['id', 'name', 'image', 'isPublic', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'image', 'actionUrl', 'sortOrder', 'isPublic', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id == buttonId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.image is string && data.image.size() >= 1 && data.image.size() <= 250000 &&
+        (!('actionUrl' in data) || (data.actionUrl is string && data.actionUrl.size() <= 512)) &&
+        (!('sortOrder' in data) || data.sortOrder is int) &&
+        data.isPublic is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomEmojiItem(data, emojiId) {
+      return data.keys().hasAll(['id', 'name', 'svg', 'isPublic', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'svg', 'staticSvg', 'duration', 'category', 'isPublic', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id == emojiId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.svg is string && data.svg.size() >= 1 && data.svg.size() <= 120000 &&
+        (!('staticSvg' in data) || (data.staticSvg is string && data.staticSvg.size() <= 120000)) &&
+        (!('duration' in data) || data.duration is int) &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 40)) &&
+        data.isPublic is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCustomEntranceItem(data, entranceId) {
+      return data.keys().hasAll(['id', 'name', 'videoUrl', 'price', 'isPublic', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'videoUrl', 'previewImage', 'price', 'durationDays', 'videoEffect', 'isPublic', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id == entranceId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.videoUrl is string && data.videoUrl.size() >= 1 && data.videoUrl.size() <= 512 &&
+        (!('previewImage' in data) || (data.previewImage is string && data.previewImage.size() <= 250000)) &&
+        data.price is int && data.price >= 0 &&
+        (!('durationDays' in data) || data.durationDays is int) &&
+        (!('videoEffect' in data) || data.videoEffect is map) &&
+        data.isPublic is bool &&
+        isValidId(data.createdByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVoiceRoom(data) {
+      return data.keys().hasAll(['id', 'name', 'description', 'mode', 'image', 'background', 'ownerId', 'ownerUid', 'isPublic', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'description', 'mode', 'image', 'background', 'ownerId', 'ownerUid', 'maxSeats', 'country', 'levelBadge', 'isLocked', 'lockReason', 'freeMicMode', 'isPublic', 'createdAt', 'updatedAt']) &&
+        data.id is int && data.id > 0 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 300 &&
+        data.mode is string && data.mode.size() >= 1 && data.mode.size() <= 40 &&
+        data.image is string && data.image.size() >= 1 && data.image.size() <= 300000 &&
+        data.background is string && data.background.size() >= 1 && data.background.size() <= 400000 &&
+        data.ownerId is int && data.ownerId > 0 &&
+        isValidId(data.ownerUid) &&
+        (!('maxSeats' in data) || (data.maxSeats is int && data.maxSeats >= 2 && data.maxSeats <= 32)) &&
+        (!('country' in data) || (data.country is string && data.country.size() <= 80)) &&
+        (!('levelBadge' in data) || data.levelBadge is int) &&
+        (!('isLocked' in data) || data.isLocked is bool) &&
+        (!('lockReason' in data) || (data.lockReason is string && data.lockReason.size() <= 160)) &&
+        (!('freeMicMode' in data) || data.freeMicMode is bool) &&
+        data.isPublic is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMomentPost(data, momentId) {
+      return data.keys().hasAll(['id', 'authorId', 'authorUid', 'authorName', 'text', 'likes', 'comments', 'isPublic', 'createdAtMs', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'authorUid', 'authorName', 'authorAvatar', 'authorVipLevel', 'authorLevel', 'authorCountry', 'text', 'imageUrl', 'roomId', 'roomName', 'likes', 'comments', 'isPublic', 'createdAtMs', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) && data.id == momentId &&
+        data.authorId is int && data.authorId > 0 &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 180000)) &&
+        (!('authorVipLevel' in data) || data.authorVipLevel is int) &&
+        (!('authorLevel' in data) || data.authorLevel is int) &&
+        (!('authorCountry' in data) || (data.authorCountry is string && data.authorCountry.size() <= 80)) &&
+        data.text is string && data.text.size() <= 600 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 450000)) &&
+        (!('roomId' in data) || data.roomId is int) &&
+        (!('roomName' in data) || (data.roomName is string && data.roomName.size() <= 80)) &&
+        data.likes is list && data.likes.size() <= 200 && (data.likes.size() == 0 || data.likes[0] is int) &&
+        data.comments is list && data.comments.size() <= 60 && (data.comments.size() == 0 || (data.comments[0] is map && data.comments[0].text is string && data.comments[0].text.size() <= 300)) &&
+        data.isPublic is bool &&
+        data.createdAtMs is int &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserGoogleSession(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserGoogleSession(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'emailVerified', 'lionUserId', 'appProfile', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /app_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'theme' && (existing().isPublic == true || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(configId) &&
+        isAdmin() &&
+        isValidAppThemeConfig(incoming(), configId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) &&
+        isAdmin() &&
+        isValidAppThemeConfig(incoming(), configId) &&
+        incoming().key == existing().key &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['theme', 'isPublic', 'updatedByUid', 'updatedAt']);
+      allow delete: if isValidId(configId) && configId == 'theme' && isAdmin();
+    }
+
+    match /banners/{bannerId} {
+      allow get: if isValidId(bannerId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(bannerId) &&
+        isAdmin() &&
+        isValidBannerItem(incoming(), bannerId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(bannerId) &&
+        isAdmin() &&
+        isValidBannerItem(incoming(), bannerId) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['image', 'title', 'link', 'sortOrder', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(bannerId) && isAdmin();
+    }
+
+    match /custom_buttons/{buttonId} {
+      allow get: if isValidId(buttonId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(buttonId) &&
+        isAdmin() &&
+        isValidCustomButtonItem(incoming(), buttonId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(buttonId) &&
+        isAdmin() &&
+        isValidCustomButtonItem(incoming(), buttonId) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'image', 'actionUrl', 'sortOrder', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(buttonId) && isAdmin();
+    }
+
+    match /custom_emojis/{emojiId} {
+      allow get: if isValidId(emojiId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(emojiId) &&
+        isAdmin() &&
+        isValidCustomEmojiItem(incoming(), emojiId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(emojiId) &&
+        isAdmin() &&
+        isValidCustomEmojiItem(incoming(), emojiId) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'svg', 'staticSvg', 'duration', 'category', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(emojiId) && isAdmin();
+    }
+
+    match /custom_entrances/{entranceId} {
+      allow get: if isValidId(entranceId) && (existing().isPublic == true || isAdmin());
+      allow list: if existing().isPublic == true || isAdmin();
+      allow create: if isValidId(entranceId) &&
+        isAdmin() &&
+        isValidCustomEntranceItem(incoming(), entranceId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(entranceId) &&
+        isAdmin() &&
+        isValidCustomEntranceItem(incoming(), entranceId) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'videoUrl', 'previewImage', 'price', 'durationDays', 'videoEffect', 'isPublic', 'updatedAt']);
+      allow delete: if isValidId(entranceId) && isAdmin();
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId) && (
+        existing().isPublic == true ||
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if existing().isPublic == true ||
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(roomId) &&
+        isVerifiedUser() &&
+        isValidVoiceRoom(incoming()) &&
+        (incoming().ownerUid == request.auth.uid || isAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(roomId) &&
+        isVerifiedUser() &&
+        isValidVoiceRoom(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'mode', 'image', 'background',
+              'maxSeats', 'country', 'levelBadge', 'isLocked',
+              'lockReason', 'freeMicMode', 'isPublic', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(roomId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+    }
+
+    match /moments/{momentId} {
+      allow get: if isValidId(momentId) && (
+        existing().isPublic == true ||
+        isAdmin() ||
+        (isVerifiedUser() && existing().authorUid == request.auth.uid)
+      );
+      allow list: if existing().isPublic == true ||
+        isAdmin() ||
+        (isVerifiedUser() && existing().authorUid == request.auth.uid);
+      allow create: if isValidId(momentId) &&
+        isVerifiedUser() &&
+        isValidMomentPost(incoming(), momentId) &&
+        (incoming().authorUid == request.auth.uid || isAdmin()) &&
+        incoming().likes.size() == 0 &&
+        incoming().comments.size() == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(momentId) &&
+        isVerifiedUser() &&
+        isValidMomentPost(incoming(), momentId) &&
+        incoming().id == existing().id &&
+        incoming().authorId == existing().authorId &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAtMs == existing().createdAtMs &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().authorUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'imageUrl', 'roomId', 'roomName', 'isPublic', 'updatedAt'])
+          ) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['comments', 'updatedAt'])
+        );
+      allow delete: if isValidId(momentId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().authorUid == request.auth.uid)
+      );
+    }
+  }
+}

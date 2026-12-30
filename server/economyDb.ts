@@ -1,0 +1,1553 @@
+/**
+ * Zero-budget, zero-quota, persistent ACID transactional wallet & ledger database.
+ * Uses Node.js 22 built-in `node:sqlite` (WAL mode + BEGIN IMMEDIATE transactions).
+ *
+ * Guarantees:
+ * - Atomic balance updates with non-negative CHECK constraints
+ * - Optimistic concurrency versioning (`version` column)
+ * - Append-only immutable `economy_ledger` audit log
+ * - Server-side idempotency keys (prevents double-spend / double-claim on retries)
+ * - CSPRNG helpers (`crypto.randomInt` / `crypto.randomBytes`)
+ * - Server-authoritative game rounds & bet locking with single settlement/payout
+ */
+
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { createRequire } from 'module';
+
+interface SqliteStatementLike {
+  run: (...params: unknown[]) => { changes?: number; lastInsertRowid?: number | bigint };
+  get: (...params: unknown[]) => Record<string, unknown> | undefined;
+  all: (...params: unknown[]) => Array<Record<string, unknown>>;
+}
+
+interface SqliteDatabaseLike {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => SqliteStatementLike;
+  close: () => void;
+}
+
+export type CurrencyType = 'coins' | 'diamonds';
+
+export interface WalletRecord {
+  userId: number;
+  coins: number;
+  diamonds: number;
+  version: number;
+  updatedAt: number;
+}
+
+export interface LedgerEntryRecord {
+  id: number;
+  createdAt: number;
+  userId: number;
+  currency: CurrencyType;
+  delta: number;
+  balanceAfter: number;
+  versionAfter: number;
+  reason: string;
+  refType: string | null;
+  refId: string | null;
+  actorUserId: number | null;
+  idempotencyKey: string | null;
+  meta: Record<string, unknown> | null;
+}
+
+export interface WalletDeltaRequest {
+  userId: number;
+  currency: CurrencyType;
+  delta: number;
+  reason: string;
+  refType?: string | null;
+  refId?: string | null;
+  actorUserId?: number | null;
+  idempotencyKey?: string | null;
+  expectedVersion?: number | null;
+  meta?: Record<string, unknown> | null;
+  seedCoins?: number;
+  seedDiamonds?: number;
+}
+
+export interface EconomyTxError extends Error {
+  code: 'INSUFFICIENT_BALANCE' | 'VERSION_CONFLICT' | 'INVALID_AMOUNT' | 'ALREADY_SETTLED' | 'NOT_FOUND';
+  status: number;
+  balance?: number;
+  version?: number;
+}
+
+function makeEconomyError(
+  code: EconomyTxError['code'],
+  message: string,
+  status: number,
+  extra?: { balance?: number; version?: number }
+): EconomyTxError {
+  const err = new Error(message) as EconomyTxError;
+  err.code = code;
+  err.status = status;
+  if (extra?.balance !== undefined) err.balance = extra.balance;
+  if (extra?.version !== undefined) err.version = extra.version;
+  return err;
+}
+
+const DEFAULT_DB_DIR = path.join(process.cwd(), 'data');
+const DEFAULT_DB_PATH = process.env.ECONOMY_DB_PATH
+  ? path.resolve(process.env.ECONOMY_DB_PATH)
+  : path.join(DEFAULT_DB_DIR, 'economy.sqlite');
+
+function openSqliteDatabase(dbPath: string): SqliteDatabaseLike {
+  if (dbPath !== ':memory:') {
+    const dir = path.dirname(dbPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+  const reqFn = createRequire(typeof __filename !== 'undefined' ? __filename : import.meta.url);
+  const sqliteMod = reqFn('node:sqlite') as { DatabaseSync: new (filePath: string) => SqliteDatabaseLike };
+  return new sqliteMod.DatabaseSync(dbPath);
+}
+
+/**
+ * Cryptographically strong integer in [0, max) — never uses Math.random().
+ */
+export function secureRandomInt(max: number): number {
+  const safeMax = Math.floor(max);
+  if (!Number.isFinite(safeMax) || safeMax <= 1) return 0;
+  return crypto.randomInt(0, safeMax);
+}
+
+/**
+ * Cryptographically strong float in [0, 1) — never uses Math.random().
+ */
+export function secureRandomFloat(): number {
+  // 53 bits of uniform precision
+  const buf = crypto.randomBytes(8);
+  const high = buf.readUInt32BE(0) >>> 5; // 27 bits
+  const low = buf.readUInt32BE(4) >>> 6; // 26 bits
+  return (high * 67_108_864 + low) / 9_007_199_254_740_992;
+}
+
+/**
+ * Server-authoritative lucky gift multiplier roll using CSPRNG.
+ */
+export function rollLuckyGiftMultiplierCSPRNG(): number {
+  const roll = secureRandomFloat();
+  if (roll < 0.0003) return 500;
+  if (roll < 0.0010) return 100;
+  if (roll < 0.0035) return 50;
+  if (roll < 0.0115) return 10;
+  if (roll < 0.0315) return 5;
+  if (roll < 0.0815) return 2;
+  if (roll < 0.2115) return 1;
+  if (roll < 0.4715) return 0.5;
+  return 0;
+}
+
+/**
+ * Authoritative game definitions for server-side CSPRNG round resolution.
+ * Choices & multipliers mirror the existing UI wheels accurately.
+ */
+export const SERVER_GAME_TABLES: Record<
+  'bear-feast' | 'fruit77' | 'fruit-grid',
+  {
+    choices: Array<{ key: string; weight: number; mult: number; label: string; group?: 'fruit' | 'dish' }>;
+  }
+> = {
+  'bear-feast': {
+    choices: [
+      { key: 'apple', weight: 24, mult: 5, label: 'تفاحة حمراء', group: 'fruit' },
+      { key: 'lemon', weight: 24, mult: 5, label: 'ليمونة صفراء', group: 'fruit' },
+      { key: 'strawberry', weight: 24, mult: 5, label: 'فراولة حمراء', group: 'fruit' },
+      { key: 'mango', weight: 24, mult: 5, label: 'مانجو صفراء', group: 'fruit' },
+      { key: 'fish', weight: 12, mult: 10, label: 'سمكة مطبوخة', group: 'dish' },
+      { key: 'burger', weight: 8, mult: 15, label: 'برجر عصيري', group: 'dish' },
+      { key: 'pizza', weight: 5, mult: 25, label: 'شريحة بيتزا', group: 'dish' },
+      { key: 'chicken', weight: 3, mult: 45, label: 'دجاجة محمرة', group: 'dish' },
+    ],
+  },
+  fruit77: {
+    choices: [
+      { key: 'watermelon', weight: 45, mult: 2, label: 'بطيخ' },
+      { key: 'mango', weight: 45, mult: 2, label: 'مانجو' },
+      { key: '77', weight: 10, mult: 8, label: '77 الملكية' },
+    ],
+  },
+  'fruit-grid': {
+    choices: [
+      { key: 'tomato', weight: 18, mult: 5, label: 'طماطم' },
+      { key: 'kiwi', weight: 18, mult: 5, label: 'كيوي' },
+      { key: 'orange', weight: 18, mult: 5, label: 'برتقال' },
+      { key: 'lemon', weight: 18, mult: 5, label: 'ليمون' },
+      { key: 'cherry', weight: 10, mult: 10, label: 'كرز' },
+      { key: 'strawberry', weight: 8, mult: 15, label: 'فراولة' },
+      { key: 'grape', weight: 6, mult: 25, label: 'عنب' },
+      { key: 'watermelon', weight: 4, mult: 40, label: 'بطيخ' },
+    ],
+  },
+};
+
+export interface GameRoundResult {
+  key: string;
+  mult: number;
+  label: string;
+  specialEvent?: 'fruit_plate' | 'pizza_plate' | null;
+  winningKeys?: string[];
+}
+
+export interface SkyThroneSessionRecord {
+  userId: number;
+  active: boolean;
+  remaining: number;
+  baseBet: number;
+  anteBet: boolean;
+  globalMultiplier: number;
+  pendingPayout: number;
+  totalSpins: number;
+  updatedAt: number;
+}
+
+export interface FishingSessionRecord {
+  userId: number;
+  spent: number;
+  earned: number;
+  firedBudget: number;
+  pendingHookCost: number;
+  pendingHookCount: number;
+  pendingHookPower: number;
+  pendingLaserCount: number;
+  pendingLaserPower: number;
+  barrelSpentProgress: number;
+  barrelMaxPower: number;
+  lastBarrelAt: number;
+  updatedAt: number;
+}
+
+export function pickWeightedChoiceCSPRNG(gameKey: 'bear-feast' | 'fruit77' | 'fruit-grid'): GameRoundResult {
+  const table = SERVER_GAME_TABLES[gameKey];
+
+  if (gameKey === 'bear-feast') {
+    const specialRoll = secureRandomFloat();
+    if (specialRoll < 0.04) {
+      const fruits = table.choices.filter((c) => c.group === 'fruit');
+      const anchor = fruits[secureRandomInt(fruits.length)];
+      return {
+        key: anchor.key,
+        mult: 5,
+        label: 'صحن الفواكه',
+        specialEvent: 'fruit_plate',
+        winningKeys: fruits.map((f) => f.key),
+      };
+    }
+    if (specialRoll < 0.07) {
+      const dishes = table.choices.filter((c) => c.group === 'dish');
+      const anchor = dishes[secureRandomInt(dishes.length)];
+      return {
+        key: anchor.key,
+        mult: anchor.mult,
+        label: 'صحن البيتزا',
+        specialEvent: 'pizza_plate',
+        winningKeys: dishes.map((d) => d.key),
+      };
+    }
+  }
+
+  const totalWeight = table.choices.reduce((sum, c) => sum + c.weight, 0);
+  let ticket = secureRandomInt(totalWeight);
+  for (const choice of table.choices) {
+    if (ticket < choice.weight) {
+      return {
+        key: choice.key,
+        mult: choice.mult,
+        label: choice.label,
+        specialEvent: null,
+        winningKeys: [choice.key],
+      };
+    }
+    ticket -= choice.weight;
+  }
+  const fallback = table.choices[0];
+  return {
+    key: fallback.key,
+    mult: fallback.mult,
+    label: fallback.label,
+    specialEvent: null,
+    winningKeys: [fallback.key],
+  };
+}
+
+export class EconomyDatabase {
+  private db: SqliteDatabaseLike;
+  public readonly dbPath: string;
+
+  constructor(dbPath: string = DEFAULT_DB_PATH) {
+    this.dbPath = dbPath;
+    this.db = openSqliteDatabase(dbPath);
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
+      PRAGMA cache_size = -16000;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA mmap_size = 67108864;
+      PRAGMA foreign_keys = ON;
+
+      CREATE TABLE IF NOT EXISTS wallets (
+        user_id INTEGER PRIMARY KEY,
+        coins INTEGER NOT NULL DEFAULT 0 CHECK (coins >= 0),
+        diamonds INTEGER NOT NULL DEFAULT 0 CHECK (diamonds >= 0),
+        version INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS economy_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        currency TEXT NOT NULL CHECK (currency IN ('coins', 'diamonds')),
+        delta INTEGER NOT NULL,
+        balance_after INTEGER NOT NULL,
+        version_after INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        ref_type TEXT,
+        ref_id TEXT,
+        actor_user_id INTEGER,
+        idempotency_key TEXT,
+        meta_json TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_ledger_user_id ON economy_ledger(user_id, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_ledger_created ON economy_ledger(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_ledger_reason ON economy_ledger(reason, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_ledger_idem ON economy_ledger(idempotency_key);
+
+      CREATE TABLE IF NOT EXISTS idempotency_keys (
+        idem_key TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        endpoint TEXT NOT NULL,
+        response_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS game_rounds (
+        round_key TEXT PRIMARY KEY,
+        game_key TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        result_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        settled_at INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS game_bets (
+        bet_id TEXT PRIMARY KEY,
+        game_key TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        choice_key TEXT NOT NULL,
+        amount INTEGER NOT NULL CHECK (amount > 0),
+        status TEXT NOT NULL,
+        payout INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        settled_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_game_bets_round ON game_bets(game_key, epoch);
+      CREATE INDEX IF NOT EXISTS idx_game_bets_user ON game_bets(user_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS sky_throne_sessions (
+        user_id INTEGER PRIMARY KEY,
+        active INTEGER NOT NULL DEFAULT 0,
+        remaining INTEGER NOT NULL DEFAULT 0,
+        base_bet INTEGER NOT NULL DEFAULT 4000,
+        ante_bet INTEGER NOT NULL DEFAULT 0,
+        global_multiplier INTEGER NOT NULL DEFAULT 0,
+        pending_payout INTEGER NOT NULL DEFAULT 0,
+        total_spins INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS fishing_sessions (
+        user_id INTEGER PRIMARY KEY,
+        spent INTEGER NOT NULL DEFAULT 0,
+        earned INTEGER NOT NULL DEFAULT 0,
+        fired_budget INTEGER NOT NULL DEFAULT 0,
+        pending_hook_cost INTEGER NOT NULL DEFAULT 0,
+        pending_hook_count INTEGER NOT NULL DEFAULT 0,
+        pending_hook_power INTEGER NOT NULL DEFAULT 0,
+        pending_laser_count INTEGER NOT NULL DEFAULT 0,
+        pending_laser_power INTEGER NOT NULL DEFAULT 0,
+        barrel_spent_progress INTEGER NOT NULL DEFAULT 0,
+        barrel_max_power INTEGER NOT NULL DEFAULT 0,
+        last_barrel_at INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+
+    // Safe additive migrations for pre-existing SQLite databases
+    const fishingCols = new Set(
+      (this.db.prepare('PRAGMA table_info(fishing_sessions)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    const migrations: Array<[string, string]> = [
+      ['pending_hook_power', 'ALTER TABLE fishing_sessions ADD COLUMN pending_hook_power INTEGER NOT NULL DEFAULT 0'],
+      ['pending_laser_count', 'ALTER TABLE fishing_sessions ADD COLUMN pending_laser_count INTEGER NOT NULL DEFAULT 0'],
+      ['pending_laser_power', 'ALTER TABLE fishing_sessions ADD COLUMN pending_laser_power INTEGER NOT NULL DEFAULT 0'],
+      ['barrel_spent_progress', 'ALTER TABLE fishing_sessions ADD COLUMN barrel_spent_progress INTEGER NOT NULL DEFAULT 0'],
+      ['barrel_max_power', 'ALTER TABLE fishing_sessions ADD COLUMN barrel_max_power INTEGER NOT NULL DEFAULT 0'],
+      ['last_barrel_at', 'ALTER TABLE fishing_sessions ADD COLUMN last_barrel_at INTEGER NOT NULL DEFAULT 0'],
+    ];
+    for (const [col, sql] of migrations) {
+      if (!fishingCols.has(col)) {
+        this.db.exec(sql);
+      }
+    }
+  }
+
+  public runTransaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT;');
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec('ROLLBACK;');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  }
+
+  public close(): void {
+    try {
+      this.db.close();
+    } catch {
+      // ignore close error
+    }
+  }
+
+  private mapWalletRow(row: Record<string, unknown>): WalletRecord {
+    return {
+      userId: Number(row.user_id),
+      coins: Number(row.coins),
+      diamonds: Number(row.diamonds),
+      version: Number(row.version),
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  private ensureWalletUnsafe(userId: number, seedCoins = 0, seedDiamonds = 0): WalletRecord {
+    const uid = Math.floor(Number(userId));
+    const existing = this.db
+      .prepare('SELECT user_id, coins, diamonds, version, updated_at FROM wallets WHERE user_id = ?')
+      .get(uid);
+    if (existing) {
+      return this.mapWalletRow(existing);
+    }
+    const now = Date.now();
+    const safeCoins = Math.max(0, Math.floor(Number(seedCoins) || 0));
+    const safeDiamonds = Math.max(0, Math.floor(Number(seedDiamonds) || 0));
+    this.db
+      .prepare('INSERT INTO wallets (user_id, coins, diamonds, version, updated_at) VALUES (?, ?, ?, 1, ?)')
+      .run(uid, safeCoins, safeDiamonds, now);
+
+    if (safeCoins > 0) {
+      this.insertLedgerUnsafe({
+        createdAt: now,
+        userId: uid,
+        currency: 'coins',
+        delta: safeCoins,
+        balanceAfter: safeCoins,
+        versionAfter: 1,
+        reason: 'initial_seed',
+        refType: 'migration',
+        refId: String(uid),
+        actorUserId: null,
+        idempotencyKey: `seed:coins:${uid}`,
+        meta: { source: 'registeredUsersStore' },
+      });
+    }
+    if (safeDiamonds > 0) {
+      this.insertLedgerUnsafe({
+        createdAt: now,
+        userId: uid,
+        currency: 'diamonds',
+        delta: safeDiamonds,
+        balanceAfter: safeDiamonds,
+        versionAfter: 1,
+        reason: 'initial_seed',
+        refType: 'migration',
+        refId: String(uid),
+        actorUserId: null,
+        idempotencyKey: `seed:diamonds:${uid}`,
+        meta: { source: 'registeredUsersStore' },
+      });
+    }
+
+    return { userId: uid, coins: safeCoins, diamonds: safeDiamonds, version: 1, updatedAt: now };
+  }
+
+  private insertLedgerUnsafe(row: {
+    createdAt: number;
+    userId: number;
+    currency: CurrencyType;
+    delta: number;
+    balanceAfter: number;
+    versionAfter: number;
+    reason: string;
+    refType?: string | null;
+    refId?: string | null;
+    actorUserId?: number | null;
+    idempotencyKey?: string | null;
+    meta?: Record<string, unknown> | null;
+  }): number {
+    const info = this.db
+      .prepare(
+        `INSERT INTO economy_ledger
+          (created_at, user_id, currency, delta, balance_after, version_after, reason, ref_type, ref_id, actor_user_id, idempotency_key, meta_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        row.createdAt,
+        row.userId,
+        row.currency,
+        Math.trunc(row.delta),
+        Math.max(0, Math.trunc(row.balanceAfter)),
+        Math.max(1, Math.trunc(row.versionAfter)),
+        row.reason,
+        row.refType ?? null,
+        row.refId ?? null,
+        row.actorUserId ?? null,
+        row.idempotencyKey ?? null,
+        row.meta ? JSON.stringify(row.meta) : null
+      );
+    return Number(info.lastInsertRowid || 0);
+  }
+
+  public ensureWallet(userId: number, seedCoins = 0, seedDiamonds = 0): WalletRecord {
+    return this.runTransaction(() => this.ensureWalletUnsafe(userId, seedCoins, seedDiamonds));
+  }
+
+  public getWallet(userId: number): WalletRecord | null {
+    const row = this.db
+      .prepare('SELECT user_id, coins, diamonds, version, updated_at FROM wallets WHERE user_id = ?')
+      .get(Math.floor(Number(userId)));
+    return row ? this.mapWalletRow(row) : null;
+  }
+
+  public getCachedIdempotency(idemKey: string | null | undefined, userId?: number, endpoint?: string): unknown | null {
+    if (!idemKey || typeof idemKey !== 'string') return null;
+    const clean = idemKey.trim();
+    if (!clean) return null;
+    const row = this.db
+      .prepare('SELECT user_id, endpoint, response_json FROM idempotency_keys WHERE idem_key = ?')
+      .get(clean);
+    if (!row) return null;
+    if (userId !== undefined && Number(row.user_id) !== Math.floor(userId)) {
+      return null;
+    }
+    if (endpoint && String(row.endpoint) !== endpoint) {
+      return null;
+    }
+    try {
+      return JSON.parse(String(row.response_json));
+    } catch {
+      return null;
+    }
+  }
+
+  public saveIdempotency(idemKey: string | null | undefined, userId: number, endpoint: string, response: unknown): void {
+    if (!idemKey || typeof idemKey !== 'string') return;
+    const clean = idemKey.trim();
+    if (!clean) return;
+    this.db
+      .prepare(
+        'INSERT OR IGNORE INTO idempotency_keys (idem_key, user_id, endpoint, response_json, created_at) VALUES (?, ?, ?, ?, ?)'
+      )
+      .run(clean, Math.floor(userId), endpoint, JSON.stringify(response), Date.now());
+  }
+
+  private applyDeltaUnsafe(req: WalletDeltaRequest): { wallet: WalletRecord; ledgerId: number } {
+    const uid = Math.floor(Number(req.userId));
+    const delta = Math.trunc(Number(req.delta));
+    if (!Number.isFinite(uid) || uid <= 0) {
+      throw makeEconomyError('INVALID_AMOUNT', 'معرف المستخدم غير صالح', 400);
+    }
+    if (!Number.isFinite(delta)) {
+      throw makeEconomyError('INVALID_AMOUNT', 'قيمة العملية غير صالحة', 400);
+    }
+
+    const wallet = this.ensureWalletUnsafe(uid, req.seedCoins, req.seedDiamonds);
+
+    if (req.expectedVersion !== undefined && req.expectedVersion !== null && wallet.version !== Math.floor(req.expectedVersion)) {
+      throw makeEconomyError('VERSION_CONFLICT', 'تم تحديث الرصيد من عملية أخرى، أعد المحاولة', 409, {
+        balance: req.currency === 'coins' ? wallet.coins : wallet.diamonds,
+        version: wallet.version,
+      });
+    }
+
+    const currentBalance = req.currency === 'coins' ? wallet.coins : wallet.diamonds;
+    const nextBalance = currentBalance + delta;
+    if (nextBalance < 0) {
+      throw makeEconomyError('INSUFFICIENT_BALANCE', req.currency === 'coins' ? 'رصيد الكوينز غير كافٍ' : 'رصيد الألماس غير كافٍ', 400, {
+        balance: currentBalance,
+        version: wallet.version,
+      });
+    }
+
+    const now = Date.now();
+    const nextVersion = wallet.version + 1;
+    const nextCoins = req.currency === 'coins' ? nextBalance : wallet.coins;
+    const nextDiamonds = req.currency === 'diamonds' ? nextBalance : wallet.diamonds;
+
+    this.db
+      .prepare('UPDATE wallets SET coins = ?, diamonds = ?, version = ?, updated_at = ? WHERE user_id = ?')
+      .run(nextCoins, nextDiamonds, nextVersion, now, uid);
+
+    const ledgerId = this.insertLedgerUnsafe({
+      createdAt: now,
+      userId: uid,
+      currency: req.currency,
+      delta,
+      balanceAfter: nextBalance,
+      versionAfter: nextVersion,
+      reason: req.reason,
+      refType: req.refType ?? null,
+      refId: req.refId ?? null,
+      actorUserId: req.actorUserId ?? null,
+      idempotencyKey: req.idempotencyKey ?? null,
+      meta: req.meta ?? null,
+    });
+
+    return {
+      wallet: { userId: uid, coins: nextCoins, diamonds: nextDiamonds, version: nextVersion, updatedAt: now },
+      ledgerId,
+    };
+  }
+
+  public applyAtomicBatch(
+    ops: WalletDeltaRequest[],
+    idempotency?: { key: string | null | undefined; userId: number; endpoint: string }
+  ): { wallets: Map<number, WalletRecord>; ledgerIds: number[]; replayed?: boolean; cachedResponse?: unknown } {
+    return this.runTransaction(() => {
+      if (idempotency?.key) {
+        const cached = this.getCachedIdempotency(idempotency.key, idempotency.userId, idempotency.endpoint);
+        if (cached !== null) {
+          return { wallets: new Map(), ledgerIds: [], replayed: true, cachedResponse: cached };
+        }
+      }
+
+      const wallets = new Map<number, WalletRecord>();
+      const ledgerIds: number[] = [];
+      for (const op of ops) {
+        if (op.delta === 0) {
+          const w = this.ensureWalletUnsafe(op.userId, op.seedCoins, op.seedDiamonds);
+          wallets.set(w.userId, w);
+          continue;
+        }
+        const { wallet, ledgerId } = this.applyDeltaUnsafe(op);
+        wallets.set(wallet.userId, wallet);
+        ledgerIds.push(ledgerId);
+      }
+      return { wallets, ledgerIds, replayed: false };
+    });
+  }
+
+  public setOwnerAbsoluteCoins(params: {
+    userId: number;
+    targetCoins: number;
+    actorUserId: number;
+    reason?: string;
+    seedCoins?: number;
+    seedDiamonds?: number;
+    idempotencyKey?: string | null;
+  }): { wallet: WalletRecord; delta: number; ledgerId: number } {
+    return this.runTransaction(() => {
+      const safeTarget = Math.max(0, Math.floor(Number(params.targetCoins) || 0));
+      const w = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+      const delta = safeTarget - w.coins;
+      const res = this.applyDeltaUnsafe({
+        userId: params.userId,
+        currency: 'coins',
+        delta,
+        reason: params.reason || 'owner_balance_set',
+        refType: 'owner_action',
+        refId: String(params.actorUserId),
+        actorUserId: params.actorUserId,
+        idempotencyKey: params.idempotencyKey ?? null,
+        meta: { previousCoins: w.coins, targetCoins: safeTarget },
+      });
+      return { wallet: res.wallet, delta, ledgerId: res.ledgerId };
+    });
+  }
+
+  public migrateUserId(oldUserId: number, newUserId: number): void {
+    if (!oldUserId || !newUserId || oldUserId === newUserId) return;
+    this.runTransaction(() => {
+      const oldWallet = this.db.prepare('SELECT coins, diamonds, version FROM wallets WHERE user_id = ?').get(oldUserId) as any;
+      if (oldWallet) {
+        const c = Number(oldWallet.coins) || 0;
+        const d = Number(oldWallet.diamonds) || 0;
+        this.ensureWalletUnsafe(newUserId, c, d);
+        this.db.prepare('UPDATE wallets SET coins = ?, diamonds = ?, version = version + 1 WHERE user_id = ?').run(c, d, newUserId);
+        this.db.prepare('DELETE FROM wallets WHERE user_id = ?').run(oldUserId);
+      }
+    });
+  }
+
+  /**
+   * Lock a bet inside SQLite atomically BEFORE the round outcome is generated.
+   */
+  public lockGameBet(params: {
+    betId: string;
+    gameKey: 'bear-feast' | 'fruit77' | 'fruit-grid' | 'slots-spin';
+    epoch: number;
+    userId: number;
+    choiceKey: string;
+    amount: number;
+    seedCoins?: number;
+    seedDiamonds?: number;
+  }): { bet: Record<string, unknown>; wallet: WalletRecord; alreadyPlaced: boolean } {
+    return this.runTransaction(() => {
+      const safeAmt = Math.floor(Number(params.amount) || 0);
+      if (!Number.isFinite(safeAmt) || safeAmt <= 0 || safeAmt > 500_000_000) {
+        throw makeEconomyError('INVALID_AMOUNT', 'قيمة الرهان غير صالحة', 400);
+      }
+      if (params.gameKey !== 'slots-spin') {
+        const table = SERVER_GAME_TABLES[params.gameKey];
+        if (!table || !table.choices.some((c) => c.key === params.choiceKey)) {
+          throw makeEconomyError('INVALID_AMOUNT', 'خيار الرهان غير صالح لهذه اللعبة', 400);
+        }
+      }
+
+      const existingBet = this.db.prepare('SELECT * FROM game_bets WHERE bet_id = ?').get(params.betId);
+      if (existingBet) {
+        const wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+        return { bet: existingBet, wallet, alreadyPlaced: true };
+      }
+
+      const roundKey = `${params.gameKey}:${params.epoch}`;
+      const existingRound = this.db.prepare('SELECT status FROM game_rounds WHERE round_key = ?').get(roundKey);
+      if (existingRound && String(existingRound.status) === 'settled') {
+        throw makeEconomyError('ALREADY_SETTLED', 'انتهت هذه الجولة بالفعل', 409);
+      }
+
+      const debit = this.applyDeltaUnsafe({
+        userId: params.userId,
+        currency: 'coins',
+        delta: -safeAmt,
+        reason: `game_bet:${params.gameKey}`,
+        refType: 'game_round',
+        refId: roundKey,
+        actorUserId: params.userId,
+        idempotencyKey: `bet:${params.betId}`,
+        seedCoins: params.seedCoins,
+        seedDiamonds: params.seedDiamonds,
+        meta: { choiceKey: params.choiceKey, epoch: params.epoch },
+      });
+
+      const now = Date.now();
+      this.db
+        .prepare(
+          `INSERT INTO game_bets (bet_id, game_key, epoch, user_id, choice_key, amount, status, payout, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'locked', 0, ?)`
+        )
+        .run(params.betId, params.gameKey, params.epoch, params.userId, params.choiceKey, safeAmt, now);
+
+      return {
+        bet: {
+          bet_id: params.betId,
+          game_key: params.gameKey,
+          epoch: params.epoch,
+          user_id: params.userId,
+          choice_key: params.choiceKey,
+          amount: safeAmt,
+          status: 'locked',
+          payout: 0,
+          created_at: now,
+        },
+        wallet: debit.wallet,
+        alreadyPlaced: false,
+      };
+    });
+  }
+
+  /**
+   * Generate a single CSPRNG round result and atomically settle ALL locked bets ONCE.
+   * Repeated calls return the exact stored result with zero duplicate payouts.
+   */
+  public refundGameBets(params: {
+    gameKey: 'bear-feast' | 'fruit77' | 'fruit-grid';
+    epoch: number;
+    userId: number;
+    seedCoins?: number;
+    seedDiamonds?: number;
+  }): { refundedAmount: number; refundedCount: number; wallet: WalletRecord } {
+    return this.runTransaction(() => {
+      const roundKey = `${params.gameKey}:${params.epoch}`;
+      const existingRound = this.db.prepare('SELECT status FROM game_rounds WHERE round_key = ?').get(roundKey);
+      if (existingRound && String(existingRound.status) === 'settled') {
+        throw makeEconomyError('ALREADY_SETTLED', 'انتهت هذه الجولة ولا يمكن إلغاء الرهان', 409);
+      }
+
+      const uid = Math.floor(Number(params.userId));
+      const lockedBets = this.db
+        .prepare("SELECT bet_id, amount FROM game_bets WHERE game_key = ? AND epoch = ? AND user_id = ? AND status = 'locked'")
+        .all(params.gameKey, params.epoch, uid);
+
+      if (lockedBets.length === 0) {
+        const wallet = this.ensureWalletUnsafe(uid, params.seedCoins, params.seedDiamonds);
+        return { refundedAmount: 0, refundedCount: 0, wallet };
+      }
+
+      const now = Date.now();
+      let totalRefund = 0;
+      for (const bet of lockedBets) {
+        const amt = Number(bet.amount) || 0;
+        const upd = this.db
+          .prepare("UPDATE game_bets SET status = 'refunded', payout = 0, settled_at = ? WHERE bet_id = ? AND status = 'locked'")
+          .run(now, String(bet.bet_id));
+        if (Number(upd.changes || 0) > 0) {
+          totalRefund += amt;
+        }
+      }
+
+      if (totalRefund <= 0) {
+        const wallet = this.ensureWalletUnsafe(uid, params.seedCoins, params.seedDiamonds);
+        return { refundedAmount: 0, refundedCount: 0, wallet };
+      }
+
+      const credited = this.applyDeltaUnsafe({
+        userId: uid,
+        currency: 'coins',
+        delta: totalRefund,
+        reason: `game_refund:${params.gameKey}`,
+        refType: 'game_round',
+        refId: roundKey,
+        actorUserId: uid,
+        idempotencyKey: `refund:${roundKey}:${uid}:${now}:${secureRandomInt(999999)}`,
+        seedCoins: params.seedCoins,
+        seedDiamonds: params.seedDiamonds,
+        meta: { refundedCount: lockedBets.length, epoch: params.epoch },
+      });
+
+      return {
+        refundedAmount: totalRefund,
+        refundedCount: lockedBets.length,
+        wallet: credited.wallet,
+      };
+    });
+  }
+
+  public getGameRound(
+    gameKey: 'bear-feast' | 'fruit77' | 'fruit-grid',
+    epoch: number
+  ): { status: 'settled' | 'resolving' | 'pending'; result: GameRoundResult | null; settledAt: number | null } {
+    const roundKey = `${gameKey}:${epoch}`;
+    const row = this.db
+      .prepare('SELECT result_json, status, settled_at FROM game_rounds WHERE round_key = ?')
+      .get(roundKey);
+    if (!row) {
+      return { status: 'pending', result: null, settledAt: null };
+    }
+    return {
+      status: String(row.status) === 'settled' ? 'settled' : 'resolving',
+      result: JSON.parse(String(row.result_json)) as GameRoundResult,
+      settledAt: row.settled_at ? Number(row.settled_at) : null,
+    };
+  }
+
+  public getRecentGameRounds(
+    gameKey: 'bear-feast' | 'fruit77' | 'fruit-grid',
+    limit = 20
+  ): Array<{ epoch: number; result: GameRoundResult; settledAt: number }> {
+    const safeLimit = Math.max(1, Math.min(50, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        "SELECT epoch, result_json, settled_at FROM game_rounds WHERE game_key = ? AND status = 'settled' ORDER BY epoch DESC LIMIT ?"
+      )
+      .all(gameKey, safeLimit);
+    return rows.map((r) => ({
+      epoch: Number(r.epoch),
+      result: JSON.parse(String(r.result_json)) as GameRoundResult,
+      settledAt: Number(r.settled_at || 0),
+    }));
+  }
+
+  public getRoundParticipantTotals(
+    gameKey: 'bear-feast' | 'fruit77' | 'fruit-grid',
+    epoch: number
+  ): Array<{ userId: number; totalBet: number; totalPayout: number }> {
+    const rows = this.db
+      .prepare(
+        "SELECT user_id, SUM(amount) AS total_bet, SUM(payout) AS total_payout FROM game_bets WHERE game_key = ? AND epoch = ? AND status IN ('locked', 'settled') GROUP BY user_id"
+      )
+      .all(gameKey, epoch);
+    return rows.map((r) => ({
+      userId: Number(r.user_id),
+      totalBet: Number(r.total_bet || 0),
+      totalPayout: Number(r.total_payout || 0),
+    }));
+  }
+
+  public settleGameRound(
+    gameKey: 'bear-feast' | 'fruit77' | 'fruit-grid',
+    epoch: number
+  ): {
+    roundKey: string;
+    result: GameRoundResult;
+    payouts: Array<{ userId: number; totalBet: number; totalPayout: number; wallet: WalletRecord }>;
+    participants: Array<{ userId: number; totalBet: number; totalPayout: number }>;
+    newlySettled: boolean;
+  } {
+    return this.runTransaction(() => {
+      const roundKey = `${gameKey}:${epoch}`;
+      const existingRound = this.db.prepare('SELECT result_json, status FROM game_rounds WHERE round_key = ?').get(roundKey);
+
+      let result: GameRoundResult;
+      if (existingRound) {
+        result = JSON.parse(String(existingRound.result_json));
+        if (String(existingRound.status) === 'settled') {
+          const participants = this.getRoundParticipantTotals(gameKey, epoch);
+          return { roundKey, result, payouts: [], participants, newlySettled: false };
+        }
+      } else {
+        result = pickWeightedChoiceCSPRNG(gameKey);
+        this.db
+          .prepare(
+            'INSERT INTO game_rounds (round_key, game_key, epoch, result_json, status, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+          )
+          .run(roundKey, gameKey, epoch, JSON.stringify(result), 'resolving', Date.now());
+      }
+
+      const choiceMultMap = new Map(SERVER_GAME_TABLES[gameKey].choices.map((c) => [c.key, c]));
+      const winningKeysSet = new Set<string>(
+        Array.isArray(result.winningKeys) && result.winningKeys.length > 0 ? result.winningKeys : [result.key]
+      );
+
+      const bets = this.db
+        .prepare("SELECT bet_id, user_id, choice_key, amount FROM game_bets WHERE game_key = ? AND epoch = ? AND status = 'locked'")
+        .all(gameKey, epoch);
+
+      const now = Date.now();
+      const userSummary = new Map<number, { totalBet: number; totalPayout: number }>();
+
+      for (const bet of bets) {
+        const betId = String(bet.bet_id);
+        const uid = Number(bet.user_id);
+        const amount = Number(bet.amount);
+        const choiceKey = String(bet.choice_key);
+
+        let payout = 0;
+        if (gameKey === 'bear-feast' && result.specialEvent === 'fruit_plate') {
+          const spec = choiceMultMap.get(choiceKey);
+          if (spec?.group === 'fruit') payout = Math.floor(amount * 5);
+        } else if (gameKey === 'bear-feast' && result.specialEvent === 'pizza_plate') {
+          const spec = choiceMultMap.get(choiceKey);
+          if (spec?.group === 'dish') payout = Math.floor(amount * spec.mult);
+        } else if (winningKeysSet.has(choiceKey)) {
+          const spec = choiceMultMap.get(choiceKey);
+          payout = Math.floor(amount * (spec?.mult ?? result.mult));
+        }
+
+        this.db
+          .prepare("UPDATE game_bets SET status = 'settled', payout = ?, settled_at = ? WHERE bet_id = ? AND status = 'locked'")
+          .run(payout, now, betId);
+
+        const prev = userSummary.get(uid) || { totalBet: 0, totalPayout: 0 };
+        prev.totalBet += amount;
+        prev.totalPayout += payout;
+        userSummary.set(uid, prev);
+      }
+
+      const payouts: Array<{ userId: number; totalBet: number; totalPayout: number; wallet: WalletRecord }> = [];
+      for (const [uid, info] of userSummary.entries()) {
+        let wallet: WalletRecord;
+        if (info.totalPayout > 0) {
+          const credited = this.applyDeltaUnsafe({
+            userId: uid,
+            currency: 'coins',
+            delta: info.totalPayout,
+            reason: `game_win:${gameKey}`,
+            refType: 'game_round',
+            refId: roundKey,
+            actorUserId: uid,
+            idempotencyKey: `payout:${roundKey}:${uid}`,
+            meta: {
+              winningKey: result.key,
+              specialEvent: result.specialEvent ?? null,
+              mult: result.mult,
+              totalBet: info.totalBet,
+            },
+          });
+          wallet = credited.wallet;
+        } else {
+          wallet = this.ensureWalletUnsafe(uid);
+        }
+        payouts.push({ userId: uid, totalBet: info.totalBet, totalPayout: info.totalPayout, wallet });
+      }
+
+      this.db
+        .prepare("UPDATE game_rounds SET status = 'settled', settled_at = ? WHERE round_key = ?")
+        .run(now, roundKey);
+
+      const participants = this.getRoundParticipantTotals(gameKey, epoch);
+      return { roundKey, result, payouts, participants, newlySettled: true };
+    });
+  }
+
+  public executeAtomicGameOps(params: {
+    userId: number;
+    debitAmount: number;
+    creditAmount: number;
+    gameKey: string;
+    debitReason: string;
+    creditReason: string;
+    refId: string;
+    idempotencyKey?: string | null;
+    endpoint?: string;
+    meta?: Record<string, unknown> | null;
+    seedCoins?: number;
+    seedDiamonds?: number;
+  }): { wallet: WalletRecord; replayed: boolean; cachedResponse?: unknown } {
+    return this.runTransaction(() => {
+      if (params.idempotencyKey && params.endpoint) {
+        const cached = this.getCachedIdempotency(params.idempotencyKey, params.userId, params.endpoint);
+        if (cached !== null) {
+          const wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+          return { wallet, replayed: true, cachedResponse: cached };
+        }
+      }
+
+      let wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+      if (params.debitAmount > 0) {
+        wallet = this.applyDeltaUnsafe({
+          userId: params.userId,
+          currency: 'coins',
+          delta: -Math.floor(params.debitAmount),
+          reason: params.debitReason,
+          refType: 'game_round',
+          refId: params.refId,
+          actorUserId: params.userId,
+          idempotencyKey: params.idempotencyKey ? `debit:${params.idempotencyKey}` : null,
+          seedCoins: params.seedCoins,
+          seedDiamonds: params.seedDiamonds,
+          meta: params.meta ?? null,
+        }).wallet;
+      }
+
+      if (params.creditAmount > 0) {
+        wallet = this.applyDeltaUnsafe({
+          userId: params.userId,
+          currency: 'coins',
+          delta: Math.floor(params.creditAmount),
+          reason: params.creditReason,
+          refType: 'game_round',
+          refId: params.refId,
+          actorUserId: params.userId,
+          idempotencyKey: params.idempotencyKey ? `credit:${params.idempotencyKey}` : null,
+          seedCoins: params.seedCoins,
+          seedDiamonds: params.seedDiamonds,
+          meta: params.meta ?? null,
+        }).wallet;
+      }
+
+      return { wallet, replayed: false };
+    });
+  }
+
+  public getSkyThroneSession(userId: number): SkyThroneSessionRecord {
+    const uid = Math.floor(Number(userId));
+    const row = this.db.prepare('SELECT * FROM sky_throne_sessions WHERE user_id = ?').get(uid);
+    if (!row) {
+      return {
+        userId: uid,
+        active: false,
+        remaining: 0,
+        baseBet: 4000,
+        anteBet: false,
+        globalMultiplier: 0,
+        pendingPayout: 0,
+        totalSpins: 0,
+        updatedAt: 0,
+      };
+    }
+    return {
+      userId: uid,
+      active: Number(row.active) === 1,
+      remaining: Number(row.remaining || 0),
+      baseBet: Number(row.base_bet || 4000),
+      anteBet: Number(row.ante_bet) === 1,
+      globalMultiplier: Number(row.global_multiplier || 0),
+      pendingPayout: Number(row.pending_payout || 0),
+      totalSpins: Number(row.total_spins || 0),
+      updatedAt: Number(row.updated_at || 0),
+    };
+  }
+
+  public saveSkyThroneSession(session: SkyThroneSessionRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO sky_throne_sessions
+           (user_id, active, remaining, base_bet, ante_bet, global_multiplier, pending_payout, total_spins, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           active = excluded.active,
+           remaining = excluded.remaining,
+           base_bet = excluded.base_bet,
+           ante_bet = excluded.ante_bet,
+           global_multiplier = excluded.global_multiplier,
+           pending_payout = excluded.pending_payout,
+           total_spins = excluded.total_spins,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        Math.floor(session.userId),
+        session.active ? 1 : 0,
+        Math.max(0, Math.floor(session.remaining)),
+        Math.max(1, Math.floor(session.baseBet)),
+        session.anteBet ? 1 : 0,
+        Math.max(0, Math.floor(session.globalMultiplier)),
+        Math.max(0, Math.floor(session.pendingPayout)),
+        Math.max(0, Math.floor(session.totalSpins)),
+        Date.now()
+      );
+  }
+
+  private getFishingSessionUnsafe(userId: number): FishingSessionRecord {
+    const uid = Math.floor(Number(userId));
+    const row = this.db.prepare('SELECT * FROM fishing_sessions WHERE user_id = ?').get(uid);
+    if (!row) {
+      return {
+        userId: uid,
+        spent: 0,
+        earned: 0,
+        firedBudget: 0,
+        pendingHookCost: 0,
+        pendingHookCount: 0,
+        pendingHookPower: 0,
+        pendingLaserCount: 0,
+        pendingLaserPower: 0,
+        barrelSpentProgress: 0,
+        barrelMaxPower: 0,
+        lastBarrelAt: 0,
+        updatedAt: 0,
+      };
+    }
+    return {
+      userId: uid,
+      spent: Number(row.spent || 0),
+      earned: Number(row.earned || 0),
+      firedBudget: Number(row.fired_budget || 0),
+      pendingHookCost: Number(row.pending_hook_cost || 0),
+      pendingHookCount: Number(row.pending_hook_count || 0),
+      pendingHookPower: Number(row.pending_hook_power || 0),
+      pendingLaserCount: Number(row.pending_laser_count || 0),
+      pendingLaserPower: Number(row.pending_laser_power || 0),
+      barrelSpentProgress: Number(row.barrel_spent_progress || 0),
+      barrelMaxPower: Number(row.barrel_max_power || 0),
+      lastBarrelAt: Number(row.last_barrel_at || 0),
+      updatedAt: Number(row.updated_at || 0),
+    };
+  }
+
+  private saveFishingSessionUnsafe(s: FishingSessionRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO fishing_sessions
+           (user_id, spent, earned, fired_budget, pending_hook_cost, pending_hook_count,
+            pending_hook_power, pending_laser_count, pending_laser_power,
+            barrel_spent_progress, barrel_max_power, last_barrel_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           spent = excluded.spent,
+           earned = excluded.earned,
+           fired_budget = excluded.fired_budget,
+           pending_hook_cost = excluded.pending_hook_cost,
+           pending_hook_count = excluded.pending_hook_count,
+           pending_hook_power = excluded.pending_hook_power,
+           pending_laser_count = excluded.pending_laser_count,
+           pending_laser_power = excluded.pending_laser_power,
+           barrel_spent_progress = excluded.barrel_spent_progress,
+           barrel_max_power = excluded.barrel_max_power,
+           last_barrel_at = excluded.last_barrel_at,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        Math.floor(s.userId),
+        Math.max(0, Math.floor(s.spent)),
+        Math.max(0, Math.floor(s.earned)),
+        Math.max(0, Math.floor(s.firedBudget)),
+        Math.max(0, Math.floor(s.pendingHookCost)),
+        Math.max(0, Math.floor(s.pendingHookCount)),
+        Math.max(0, Math.floor(s.pendingHookPower)),
+        Math.max(0, Math.floor(s.pendingLaserCount)),
+        Math.max(0, Math.floor(s.pendingLaserPower)),
+        Math.max(0, Math.floor(s.barrelSpentProgress)),
+        Math.max(0, Math.floor(s.barrelMaxPower)),
+        Math.max(0, Math.floor(s.lastBarrelAt)),
+        Date.now()
+      );
+  }
+
+  public getFishingSession(userId: number): FishingSessionRecord {
+    return this.getFishingSessionUnsafe(userId);
+  }
+
+  public applyFishingFire(params: {
+    userId: number;
+    amount: number;
+    mode: 'bullet' | 'hook' | 'laser';
+    shotCount: number;
+    power?: number;
+    seedCoins?: number;
+    seedDiamonds?: number;
+  }): { wallet: WalletRecord; session: FishingSessionRecord } {
+    return this.runTransaction(() => {
+      const safeAmt = Math.floor(Number(params.amount) || 0);
+      if (!Number.isFinite(safeAmt) || safeAmt <= 0 || safeAmt > 200_000_000) {
+        throw makeEconomyError('INVALID_AMOUNT', 'قيمة الطلقة غير صالحة', 400);
+      }
+      const safeShots = Math.max(1, Math.min(20, Math.floor(Number(params.shotCount) || 1)));
+      const unitPower = Math.floor(Number(params.power) || Math.floor(safeAmt / safeShots));
+      const debit = this.applyDeltaUnsafe({
+        userId: params.userId,
+        currency: 'coins',
+        delta: -safeAmt,
+        reason: `game_bet:fishing:${params.mode}`,
+        refType: 'fishing_fire',
+        refId: `${params.mode}:${Date.now()}`,
+        actorUserId: params.userId,
+        seedCoins: params.seedCoins,
+        seedDiamonds: params.seedDiamonds,
+        meta: { mode: params.mode, shotCount: safeShots, power: unitPower },
+      });
+
+      const sess = this.getFishingSessionUnsafe(params.userId);
+      sess.spent += safeAmt;
+      sess.firedBudget += safeAmt;
+      sess.barrelSpentProgress += safeAmt;
+      if (unitPower > 0) {
+        // Track dominant recent power so barrel payout scales fairly to what funded it
+        sess.barrelMaxPower = sess.barrelMaxPower === 0 ? unitPower : Math.min(Math.max(sess.barrelMaxPower, unitPower), 4_000_000);
+      }
+      if (params.mode === 'hook') {
+        sess.pendingHookCost += safeAmt;
+        sess.pendingHookCount += 1;
+        sess.pendingHookPower = Math.max(0, Math.floor(Number(params.power) || Math.floor(safeAmt / 5)));
+      } else if (params.mode === 'laser') {
+        sess.pendingLaserCount += safeShots;
+        sess.pendingLaserPower = Math.max(sess.pendingLaserPower, unitPower);
+      }
+      this.saveFishingSessionUnsafe(sess);
+      return { wallet: debit.wallet, session: sess };
+    });
+  }
+
+  public applyFishingHookRefund(params: {
+    userId: number;
+    hookCost: number;
+    seedCoins?: number;
+    seedDiamonds?: number;
+  }): { refunded: number; wallet: WalletRecord; session: FishingSessionRecord } {
+    return this.runTransaction(() => {
+      const sess = this.getFishingSessionUnsafe(params.userId);
+      const requested = Math.max(0, Math.floor(Number(params.hookCost) || 0));
+      const maxRefundable = Math.min(requested, sess.pendingHookCost);
+      if (sess.pendingHookCount <= 0 || maxRefundable <= 0) {
+        const wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+        return { refunded: 0, wallet, session: sess };
+      }
+
+      sess.pendingHookCost = Math.max(0, sess.pendingHookCost - maxRefundable);
+      sess.pendingHookCount = Math.max(0, sess.pendingHookCount - 1);
+      if (sess.pendingHookCount === 0) sess.pendingHookPower = 0;
+      sess.spent = Math.max(0, sess.spent - maxRefundable);
+      sess.firedBudget = Math.max(0, sess.firedBudget - maxRefundable);
+      sess.barrelSpentProgress = Math.max(0, sess.barrelSpentProgress - maxRefundable);
+      this.saveFishingSessionUnsafe(sess);
+
+      const credited = this.applyDeltaUnsafe({
+        userId: params.userId,
+        currency: 'coins',
+        delta: maxRefundable,
+        reason: 'game_refund:fishing:hook',
+        refType: 'fishing_hook',
+        refId: `hook:${Date.now()}`,
+        actorUserId: params.userId,
+        seedCoins: params.seedCoins,
+        seedDiamonds: params.seedDiamonds,
+      });
+      return { refunded: maxRefundable, wallet: credited.wallet, session: sess };
+    });
+  }
+
+  public applyFishingCatchResult(params: {
+    userId: number;
+    consumeBudget: number;
+    payout: number;
+    fishType: string;
+    awardedMult: number;
+    clearPendingHook?: boolean;
+    consumeHookCost?: number;
+    consumeLaserCount?: number;
+    resetBarrel?: boolean;
+    seedCoins?: number;
+    seedDiamonds?: number;
+  }): { wallet: WalletRecord; session: FishingSessionRecord } {
+    return this.runTransaction(() => {
+      const sess = this.getFishingSessionUnsafe(params.userId);
+      const consume = Math.max(0, Math.floor(Number(params.consumeBudget) || 0));
+      sess.firedBudget = Math.max(0, sess.firedBudget - consume);
+      if (params.clearPendingHook && sess.pendingHookCount > 0) {
+        const deductHookCost = Math.max(0, Math.floor(Number(params.consumeHookCost) || sess.pendingHookCost));
+        sess.pendingHookCost = Math.max(0, sess.pendingHookCost - deductHookCost);
+        sess.pendingHookCount = Math.max(0, sess.pendingHookCount - 1);
+        if (sess.pendingHookCount === 0) {
+          sess.pendingHookCost = 0;
+          sess.pendingHookPower = 0;
+        }
+      }
+      if (params.consumeLaserCount && params.consumeLaserCount > 0) {
+        sess.pendingLaserCount = Math.max(0, sess.pendingLaserCount - Math.floor(params.consumeLaserCount));
+        if (sess.pendingLaserCount === 0) sess.pendingLaserPower = 0;
+      }
+      if (params.resetBarrel) {
+        sess.barrelSpentProgress = 0;
+        sess.barrelMaxPower = 0;
+        sess.lastBarrelAt = Date.now();
+      }
+
+      const safePayout = Math.max(0, Math.floor(Number(params.payout) || 0));
+      let wallet: WalletRecord;
+      if (safePayout > 0) {
+        sess.earned += safePayout;
+        const credited = this.applyDeltaUnsafe({
+          userId: params.userId,
+          currency: 'coins',
+          delta: safePayout,
+          reason: 'game_win:fishing',
+          refType: 'fishing_catch',
+          refId: params.fishType,
+          actorUserId: params.userId,
+          seedCoins: params.seedCoins,
+          seedDiamonds: params.seedDiamonds,
+          meta: { fishType: params.fishType, awardedMult: params.awardedMult },
+        });
+        wallet = credited.wallet;
+      } else {
+        wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+      }
+      this.saveFishingSessionUnsafe(sess);
+      return { wallet, session: sess };
+    });
+  }
+
+  /**
+   * Executes an entire fishing frame step (pending fire debits + hit rolls +
+   * optional verified barrel explosion) inside ONE atomic SQLite transaction
+   * so /fire and /catch can never race or drop coins.
+   */
+  public applyFishingAtomicStep<T>(params: {
+    userId: number;
+    fireDebits: Array<{ mode: 'bullet' | 'hook' | 'laser'; power: number; count: number; totalCost: number }>;
+    resolveWithSession: (sess: FishingSessionRecord) => {
+      consumeBudget: number;
+      payout: number;
+      leadFishType: string;
+      topMult: number;
+      consumeHookCount: number;
+      consumeHookCost: number;
+      consumeLaserCount: number;
+      resetBarrel: boolean;
+      result: T;
+    };
+    seedCoins?: number;
+    seedDiamonds?: number;
+  }): { wallet: WalletRecord; session: FishingSessionRecord; charged: number; result: T } {
+    return this.runTransaction(() => {
+      const sess = this.getFishingSessionUnsafe(params.userId);
+      let charged = 0;
+
+      for (const f of params.fireDebits) {
+        const safeAmt = Math.floor(Number(f.totalCost) || 0);
+        const safeCount = Math.max(1, Math.min(20, Math.floor(Number(f.count) || 1)));
+        const safePower = Math.floor(Number(f.power) || 0);
+        if (!Number.isFinite(safeAmt) || safeAmt <= 0 || safeAmt > 200_000_000) {
+          throw makeEconomyError('INVALID_AMOUNT', 'قيمة الطلقة غير صالحة', 400);
+        }
+        this.applyDeltaUnsafe({
+          userId: params.userId,
+          currency: 'coins',
+          delta: -safeAmt,
+          reason: `game_bet:fishing:${f.mode}`,
+          refType: 'fishing_fire',
+          refId: `${f.mode}:${Date.now()}`,
+          actorUserId: params.userId,
+          seedCoins: params.seedCoins,
+          seedDiamonds: params.seedDiamonds,
+          meta: { mode: f.mode, shotCount: safeCount, power: safePower },
+        });
+        charged += safeAmt;
+        sess.spent += safeAmt;
+        sess.firedBudget += safeAmt;
+        sess.barrelSpentProgress += safeAmt;
+        if (safePower > 0) {
+          sess.barrelMaxPower = sess.barrelMaxPower === 0 ? safePower : Math.min(Math.max(sess.barrelMaxPower, safePower), 4_000_000);
+        }
+        if (f.mode === 'hook') {
+          sess.pendingHookCost += safeAmt;
+          sess.pendingHookCount += 1;
+          sess.pendingHookPower = safePower;
+        } else if (f.mode === 'laser') {
+          sess.pendingLaserCount += safeCount;
+          sess.pendingLaserPower = Math.max(sess.pendingLaserPower, safePower);
+        }
+      }
+
+      const outcome = params.resolveWithSession({ ...sess });
+      const consume = Math.max(0, Math.min(sess.firedBudget, Math.floor(Number(outcome.consumeBudget) || 0)));
+      sess.firedBudget = Math.max(0, sess.firedBudget - consume);
+
+      if (outcome.consumeHookCount > 0 && sess.pendingHookCount > 0) {
+        sess.pendingHookCount = Math.max(0, sess.pendingHookCount - outcome.consumeHookCount);
+        sess.pendingHookCost = Math.max(0, sess.pendingHookCost - Math.max(0, outcome.consumeHookCost));
+        if (sess.pendingHookCount === 0) {
+          sess.pendingHookCost = 0;
+          sess.pendingHookPower = 0;
+        }
+      }
+      if (outcome.consumeLaserCount > 0 && sess.pendingLaserCount > 0) {
+        sess.pendingLaserCount = Math.max(0, sess.pendingLaserCount - outcome.consumeLaserCount);
+        if (sess.pendingLaserCount === 0) sess.pendingLaserPower = 0;
+      }
+      if (outcome.resetBarrel) {
+        sess.barrelSpentProgress = 0;
+        sess.barrelMaxPower = 0;
+        sess.lastBarrelAt = Date.now();
+      }
+
+      const safePayout = Math.max(0, Math.floor(Number(outcome.payout) || 0));
+      let wallet: WalletRecord;
+      if (safePayout > 0) {
+        sess.earned += safePayout;
+        const credited = this.applyDeltaUnsafe({
+          userId: params.userId,
+          currency: 'coins',
+          delta: safePayout,
+          reason: 'game_win:fishing',
+          refType: 'fishing_catch',
+          refId: outcome.leadFishType,
+          actorUserId: params.userId,
+          seedCoins: params.seedCoins,
+          seedDiamonds: params.seedDiamonds,
+          meta: { fishType: outcome.leadFishType, awardedMult: outcome.topMult },
+        });
+        wallet = credited.wallet;
+      } else {
+        wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+      }
+      this.saveFishingSessionUnsafe(sess);
+      return { wallet, session: sess, charged, result: outcome.result };
+    });
+  }
+
+  public getLedgerEntries(opts: { userId?: number | null; reason?: string | null; limit?: number; offset?: number } = {}): {
+    entries: LedgerEntryRecord[];
+    total: number;
+  } {
+    const limit = Math.max(1, Math.min(200, Math.floor(opts.limit ?? 80)));
+    const offset = Math.max(0, Math.floor(opts.offset ?? 0));
+    const where: string[] = [];
+    const params: unknown[] = [];
+
+    if (opts.userId && Number(opts.userId) > 0) {
+      where.push('user_id = ?');
+      params.push(Math.floor(Number(opts.userId)));
+    }
+    if (opts.reason && opts.reason.trim()) {
+      where.push('reason LIKE ?');
+      params.push(`${opts.reason.trim()}%`);
+    }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const countRow = this.db.prepare(`SELECT COUNT(*) AS cnt FROM economy_ledger ${whereSql}`).get(...params);
+    const rows = this.db
+      .prepare(
+        `SELECT id, created_at, user_id, currency, delta, balance_after, version_after, reason, ref_type, ref_id, actor_user_id, idempotency_key, meta_json
+         FROM economy_ledger ${whereSql}
+         ORDER BY id DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, limit, offset);
+
+    return {
+      total: Number(countRow?.cnt || 0),
+      entries: rows.map((r) => ({
+        id: Number(r.id),
+        createdAt: Number(r.created_at),
+        userId: Number(r.user_id),
+        currency: String(r.currency) as CurrencyType,
+        delta: Number(r.delta),
+        balanceAfter: Number(r.balance_after),
+        versionAfter: Number(r.version_after),
+        reason: String(r.reason),
+        refType: r.ref_type ? String(r.ref_type) : null,
+        refId: r.ref_id ? String(r.ref_id) : null,
+        actorUserId: r.actor_user_id !== null && r.actor_user_id !== undefined ? Number(r.actor_user_id) : null,
+        idempotencyKey: r.idempotency_key ? String(r.idempotency_key) : null,
+        meta: r.meta_json ? JSON.parse(String(r.meta_json)) : null,
+      })),
+    };
+  }
+
+  public getLedgerSummary(): {
+    totalWallets: number;
+    totalCoinsInCirculation: number;
+    totalDiamondsInCirculation: number;
+    totalEntries: number;
+    totalCoinsAdded: number;
+    totalCoinsSpent: number;
+  } {
+    const w = this.db
+      .prepare(
+        'SELECT COUNT(*) AS cnt, COALESCE(SUM(coins), 0) AS coins, COALESCE(SUM(diamonds), 0) AS diamonds FROM wallets'
+      )
+      .get();
+    const l = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt,
+                COALESCE(SUM(CASE WHEN currency = 'coins' AND delta > 0 THEN delta ELSE 0 END), 0) AS added,
+                COALESCE(SUM(CASE WHEN currency = 'coins' AND delta < 0 THEN -delta ELSE 0 END), 0) AS spent
+         FROM economy_ledger`
+      )
+      .get();
+    return {
+      totalWallets: Number(w?.cnt || 0),
+      totalCoinsInCirculation: Number(w?.coins || 0),
+      totalDiamondsInCirculation: Number(w?.diamonds || 0),
+      totalEntries: Number(l?.cnt || 0),
+      totalCoinsAdded: Number(l?.added || 0),
+      totalCoinsSpent: Number(l?.spent || 0),
+    };
+  }
+
+  public pruneOldIdempotencyKeys(maxAgeMs = 7 * 24 * 60 * 60 * 1000): number {
+    const cutoff = Date.now() - maxAgeMs;
+    const res = this.db.prepare('DELETE FROM idempotency_keys WHERE created_at < ?').run(cutoff);
+    return Number(res.changes || 0);
+  }
+}
+
+let singletonEconomyDb: EconomyDatabase | null = null;
+
+export function getEconomyDb(): EconomyDatabase {
+  if (!singletonEconomyDb) {
+    singletonEconomyDb = new EconomyDatabase();
+  }
+  return singletonEconomyDb;
+}

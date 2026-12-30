@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>Lion Chat | Voice Chat</title>
+    <meta name="description" content="تطبيق دردشة صوتية راقي للغرف والفعاليات مع نظام هدايا وعائلات" />
+    <meta property="og:title" content="Lion Chat | Voice Chat" />
+    <meta property="og:description" content="تطبيق دردشة صوتية راقي للغرف والفعاليات مع نظام هدايا وعائلات" />
+    <meta name="theme-color" content="#7C3AED" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Lion Chat" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://esm.sh/three@0.187.0",
+          "three/examples/jsm/geometries/RoundedBoxGeometry.js": "https://esm.sh/three@0.187.0/examples/jsm/geometries/RoundedBoxGeometry.js",
+          "three/examples/jsm/environments/RoomEnvironment.js": "https://esm.sh/three@0.187.0/examples/jsm/environments/RoomEnvironment.js"
+        }
+      }
+    </script>
+    <link rel="preload" as="image" href="/assets/aistudio/image_4857f54f.png" />
+    <link rel="preload" as="image" href="/assets/aistudio/5879557310944842954_c9a8a724.jpg" />
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
+    <link rel="dns-prefetch" href="https://fonts.gstatic.com" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;600;700;900&family=Tajawal:wght@400;500;700;800&display=swap"
+      media="print"
+      onload="this.media='all'"
+    />
+    <noscript>
+      <link
+        rel="stylesheet"
+        href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;600;700;900&family=Tajawal:wght@400;500;700;800&display=swap"
+      />
+    </noscript>
+    <script>
+      (function() {
+        var rtlLangs = { ar: 1, ur: 1, fa: 1, he: 1, ps: 1, ku: 1, sd: 1, ug: 1 };
+        var supported = { ar: 1, en: 1, de: 1, tr: 1, fr: 1, es: 1, id: 1, ur: 1, hi: 1, bn: 1, fa: 1, ms: 1 };
+        var detected = 'ar';
+        try {
+          var q = window.location && window.location.search ? new URLSearchParams(window.location.search).get('lang') : '';
+          var raw = q || (navigator.languages && navigator.languages[0]) || navigator.language || 'ar';
+          var primary = String(raw).toLowerCase().split(/[-_]/)[0];
+          if (supported[primary]) detected = primary;
+          else if (rtlLangs[primary]) detected = 'ar';
+          else detected = 'en';
+        } catch (_) {}
+        var dir = rtlLangs[detected] ? 'rtl' : 'ltr';
+        window.__LION_LANG__ = detected;
+        window.__LION_DIR__ = dir;
+        if (document.documentElement) {
+          document.documentElement.lang = detected;
+          document.documentElement.dir = dir;
+        }
+      })();
+      // Early core polyfills for Android 5/6, Samsung Galaxy J7, and legacy browsers
+      (function() {
+        if (typeof window.globalThis === 'undefined') {
+          window.globalThis = window;
+        }
+        if (typeof window.queueMicrotask === 'undefined') {
+          window.queueMicrotask = function(cb) { Promise.resolve().then(cb); };
+        }
+        if (typeof window.ResizeObserver === 'undefined') {
+          window.ResizeObserver = function() {
+            return {
+              observe: function() {},
+              unobserve: function() {},
+              disconnect: function() {}
+            };
+          };
+        }
+        if (!Object.fromEntries) {
+          Object.fromEntries = function(entries) {
+            var obj = {};
+            if (!entries) return obj;
+            for (var i = 0; i < entries.length; i++) {
+              var pair = entries[i];
+              if (pair) obj[pair[0]] = pair[1];
+            }
+            return obj;
+          };
+        }
+        if (!Array.prototype.flat) {
+          Array.prototype.flat = function(depth) {
+            depth = isNaN(depth) ? 1 : Number(depth);
+            return depth ? Array.prototype.reduce.call(this, function(acc, cur) {
+              return acc.concat(Array.isArray(cur) ? cur.flat(depth - 1) : cur);
+            }, []) : Array.prototype.slice.call(this);
+          };
+        }
+        if (!String.prototype.replaceAll) {
+          String.prototype.replaceAll = function(search, replacement) {
+            return this.split(search).join(replacement);
+          };
+        }
+        if (!window.crypto) {
+          window.crypto = {};
+        }
+        if (!window.crypto.randomUUID) {
+          window.crypto.randomUUID = function() {
+            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+              var r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
+              return v.toString(16);
+            });
+          };
+        }
+      })();
+    </script>
+  </head>
+  <body style="background-color: #4C1D95; color: #ffffff; margin: 0; padding: 0;">
+    <div id="root" style="min-height: 100vh; width: 100%; display: flex; flex-direction: column;">
+      <!-- Vibrant wavy multi-color splash screen with large clear Lion Chat icon and zero text -->
+      <div
+        id="initial-splash"
+        style="position: relative; overflow: hidden; flex: 1; min-height: 100vh; display: flex; align-items: center; justify-content: center; color-scheme: light; background: linear-gradient(135deg, #4F46E5 0%, #7C3AED 32%, #EC4899 68%, #F59E0B 100%); background-size: 220% 220%; animation: splashFadeIn 0.3s ease-out both, splashWaveFlow 7s ease-in-out infinite; margin: 0; padding: 24px;"
+        dir="rtl"
+      >
+        <!-- Layered soft wavy color ribbons (zero dark scrims) -->
+        <svg
+          viewBox="0 0 1440 900"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+          style="position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0.72;"
+        >
+          <defs>
+            <linearGradient id="lionWaveA" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.55" />
+              <stop offset="50%" stop-color="#A855F7" stop-opacity="0.45" />
+              <stop offset="100%" stop-color="#FB7185" stop-opacity="0.55" />
+            </linearGradient>
+            <linearGradient id="lionWaveB" x1="100%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FDE047" stop-opacity="0.42" />
+              <stop offset="50%" stop-color="#F472B6" stop-opacity="0.48" />
+              <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.52" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M0,180 C280,60 540,320 880,190 C1140,90 1300,150 1440,240 L1440,0 L0,0 Z"
+            fill="url(#lionWaveA)"
+          />
+          <path
+            d="M0,640 C260,510 580,760 920,610 C1160,505 1310,590 1440,680 L1440,900 L0,900 Z"
+            fill="url(#lionWaveB)"
+          />
+          <path
+            d="M0,450 C340,330 680,580 1040,420 C1230,335 1350,390 1440,460 L1440,900 L0,900 Z"
+            fill="#FFFFFF"
+            fill-opacity="0.08"
+          />
+        </svg>
+
+        <!-- Bright radial halo behind app icon -->
+        <div
+          aria-hidden="true"
+          style="position: absolute; width: 320px; height: 320px; border-radius: 9999px; background: radial-gradient(circle, rgba(255,255,255,0.34) 0%, rgba(253,224,71,0.22) 45%, transparent 72%); pointer-events: none;"
+        ></div>
+
+        <!-- Large, crisp, clear Lion Chat app icon -->
+        <img
+          src="/assets/aistudio/image_4857f54f.png"
+          alt="Lion Chat"
+          style="position: relative; z-index: 2; width: clamp(168px, 44vw, 224px); height: clamp(168px, 44vw, 224px); border-radius: 42px; object-fit: cover; box-shadow: 0 18px 46px rgba(91, 33, 182, 0.28), 0 0 36px rgba(253, 224, 71, 0.35); border: 2.5px solid rgba(255, 255, 255, 0.38); animation: logoPulse 2.4s ease-in-out infinite;"
+        />
+
+        <style>
+          @keyframes splashFadeIn {
+            0% { opacity: 0; transform: scale(0.98); }
+            100% { opacity: 1; transform: scale(1); }
+          }
+          @keyframes splashWaveFlow {
+            0%, 100% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+          }
+          @keyframes logoPulse {
+            0%, 100% { transform: scale(1); }
+            50% { transform: scale(1.035); }
+          }
+        </style>
+      </div>
+    </div>
+    <script>
+      (function() {
+        var dir = window.__LION_DIR__ || 'rtl';
+        var splash = document.getElementById('initial-splash');
+        if (splash) splash.setAttribute('dir', dir);
+      })();
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+    <script>
+      (function() {
+        var recoveredKey = '__lion_boot_recover_v1';
+        var splashShownRecovery = false;
+        function clearSwAndReload(forceReload) {
+          var isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          if (isOffline) {
+            if (forceReload) {
+              window.location.reload();
+            }
+            return;
+          }
+          var finish = function() {
+            if (forceReload) {
+              try {
+                var url = new URL(window.location.href);
+                url.searchParams.set('_cb', String(Date.now()));
+                window.location.replace(url.toString());
+              } catch (_) {
+                window.location.reload();
+              }
+            }
+          };
+          try {
+            var tasks = [];
+            if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+              tasks.push(navigator.serviceWorker.getRegistrations().then(function(regs) {
+                return Promise.all(regs.map(function(r) { return r.unregister(); }));
+              })['catch'](function() {}));
+            }
+            if (window.caches && window.caches.keys) {
+              tasks.push(window.caches.keys().then(function(keys) {
+                return Promise.all(keys.map(function(k) { return window.caches.delete(k); }));
+              })['catch'](function() {}));
+            }
+            if (tasks.length > 0) {
+              Promise.all(tasks).then(finish, finish);
+              return;
+            }
+          } catch (_) {}
+          finish();
+        }
+        function showBootFallback(reason) {
+          if (window.__LION_BOOTED__ || splashShownRecovery) return;
+          splashShownRecovery = true;
+          var isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+          if (!isOffline) {
+            try {
+              if (!sessionStorage.getItem(recoveredKey)) {
+                sessionStorage.setItem(recoveredKey, String(Date.now()));
+                clearSwAndReload(true);
+                return;
+              }
+            } catch (_) {}
+          }
+          var splash = document.getElementById('initial-splash');
+          if (!splash) return;
+          var lang = window.__LION_LANG__ || 'ar';
+          var fallbackCopy = {
+            ar: {
+              offTitle: 'لا يوجد اتصال بالإنترنت',
+              offDesc: 'يتطلب استخدام تطبيق Lion Chat وجود اتصال نشط بالإنترنت. يرجى تشغيل الواي فاي أو بيانات الهاتف ثم إعادة المحاولة.',
+              errDesc: 'تعذر إكمال تشغيل المنصة. اضغط أدناه لتحديث الملفات وإعادة التشغيل.',
+              retry: 'إعادة المحاولة 🔄'
+            },
+            en: {
+              offTitle: 'No Internet Connection',
+              offDesc: 'Lion Chat requires an active internet connection. Please turn on Wi-Fi or mobile data and try again.',
+              errDesc: 'Could not finish launching the platform. Tap below to refresh files and restart.',
+              retry: 'Try Again 🔄'
+            },
+            de: {
+              offTitle: 'Keine Internetverbindung',
+              offDesc: 'Lion Chat erfordert eine aktive Internetverbindung. Bitte aktiviere WLAN oder mobile Daten und versuche es erneut.',
+              errDesc: 'Die Plattform konnte nicht vollständig gestartet werden. Tippe unten zum Neuladen.',
+              retry: 'Erneut versuchen 🔄'
+            },
+            tr: {
+              offTitle: 'İnternet Bağlantısı Yok',
+              offDesc: 'Lion Chat aktif bir internet bağlantısı gerektirir. Lütfen Wi-Fi veya mobil veriyi açıp tekrar deneyin.',
+              errDesc: 'Platform başlatılamadı. Dosyaları yenileyip yeniden başlatmak için aşağıya dokunun.',
+              retry: 'Tekrar Dene 🔄'
+            },
+            fr: {
+              offTitle: 'Aucune connexion Internet',
+              offDesc: 'Lion Chat nécessite une connexion Internet active. Veuillez activer le Wi-Fi ou les données mobiles et réessayer.',
+              errDesc: 'Impossible de terminer le lancement. Appuyez ci-dessous pour actualiser.',
+              retry: 'Réessayer 🔄'
+            },
+            es: {
+              offTitle: 'Sin conexión a Internet',
+              offDesc: 'Lion Chat requiere una conexión a Internet activa. Activa el Wi-Fi o los datos móviles e inténtalo de nuevo.',
+              errDesc: 'No se pudo iniciar la plataforma. Toca abajo para actualizar y reiniciar.',
+              retry: 'Reintentar 🔄'
+            },
+            id: {
+              offTitle: 'Tidak Ada Koneksi Internet',
+              offDesc: 'Lion Chat memerlukan koneksi internet aktif. Aktifkan Wi-Fi atau data seluler lalu coba lagi.',
+              errDesc: 'Gagal memuat platform. Ketuk di bawah untuk menyegarkan.',
+              retry: 'Coba Lagi 🔄'
+            },
+            ur: {
+              offTitle: 'انٹرنیٹ کنکشن نہیں ہے',
+              offDesc: 'Lion Chat استعمال کرنے کے لیے انٹرنیٹ کنکشن ضروری ہے۔ براہ کرم وائی فائی یا موبائل ڈیٹا آن کریں۔',
+              errDesc: 'ایپ شروع نہیں ہو سکی۔ دوبارہ لوڈ کرنے کے لیے نیچے کلک کریں۔',
+              retry: 'دوبارہ کوشش کریں 🔄'
+            },
+            hi: {
+              offTitle: 'इंटरनेट कनेक्शन नहीं है',
+              offDesc: 'Lion Chat के लिए सक्रिय इंटरनेट कनेक्शन आवश्यक है। कृपया वाई-फ़ाई या मोबाइल डेटा चालू करें।',
+              errDesc: 'प्लेटफ़ॉर्म शुरू नहीं हो सका। पुनः लोड करने के लिए नीचे टैप करें।',
+              retry: 'पुनः प्रयास करें 🔄'
+            },
+            bn: {
+              offTitle: 'ইন্টারনেট সংযোগ নেই',
+              offDesc: 'Lion Chat ব্যবহার করতে সক্রিয় ইন্টারনেট সংযোগ প্রয়োজন। অনুগ্রহ করে ওয়াই-ফাই বা মোবাইল ডেটা চালু করুন।',
+              errDesc: 'প্ল্যাটফর্ম চালু করা যায়নি। পুনরায় লোড করতে নিচে ট্যাপ করুন।',
+              retry: 'আবার চেষ্টা করুন 🔄'
+            },
+            fa: {
+              offTitle: 'اتصال اینترنت برقرار نیست',
+              offDesc: 'برای استفاده از Lion Chat اتصال اینترنت فعال لازم است. لطفاً وای‌فای یا اینترنت همراه را روشن کنید.',
+              errDesc: 'راه‌اندازی پلتفرم انجام نشد. برای بارگذاری مجدد دکمه زیر را لمس کنید.',
+              retry: 'تلاش مجدد 🔄'
+            },
+            ms: {
+              offTitle: 'Tiada Sambungan Internet',
+              offDesc: 'Lion Chat memerlukan sambungan internet aktif. Sila hidupkan Wi-Fi atau data mudah alih dan cuba lagi.',
+              errDesc: 'Tidak dapat melancarkan platform. Ketik di bawah untuk muat semula.',
+              retry: 'Cuba Lagi 🔄'
+            }
+          }[lang] || {
+            offTitle: 'No Internet Connection',
+            offDesc: 'Lion Chat requires an active internet connection. Please turn on Wi-Fi or mobile data and try again.',
+            errDesc: 'Could not finish launching the platform. Tap below to refresh files and restart.',
+            retry: 'Try Again 🔄'
+          };
+          var titleText = isOffline ? fallbackCopy.offTitle : 'Lion Chat';
+          var descText = isOffline
+            ? fallbackCopy.offDesc
+            : (lang === 'ar' && reason ? 'تعذر إكمال تشغيل المنصة (' + reason + '). اضغط أدناه لتحديث الملفات وإعادة التشغيل.' : fallbackCopy.errDesc);
+          splash.innerHTML =
+            '<div style="font-size:40px;margin-bottom:12px;">' + (isOffline ? '📡' : '👑') + '</div>' +
+            '<h2 style="font-size:20px;font-weight:900;color:#FDE68A;margin:0 0 8px 0;">' + titleText + '</h2>' +
+            '<p style="font-size:12px;color:#DDD6FE;max-width:300px;line-height:1.6;margin:0 0 18px 0;">' + descText + '</p>' +
+            '<button id="lion-retry-btn" style="background:#7C3AED;color:#fff;font-weight:bold;font-size:13px;padding:11px 24px;border-radius:14px;border:1px solid #F59E0B;cursor:pointer;">' + fallbackCopy.retry + '</button>';
+          var btn = document.getElementById('lion-retry-btn');
+          if (btn) {
+            btn.onclick = function() {
+              try { sessionStorage.removeItem(recoveredKey); } catch (_) {}
+              if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+                window.location.reload();
+              } else {
+                clearSwAndReload(true);
+              }
+            };
+          }
+        }
+        window.addEventListener('error', function(ev) {
+          if (window.__LION_BOOTED__) return;
+          var target = ev && ev.target;
+          if (target && target.tagName === 'SCRIPT') {
+            showBootFallback('فشل تحميل ملفات التشغيل');
+          }
+        }, true);
+        setTimeout(function() {
+          if (!window.__LION_BOOTED__ || document.getElementById('initial-splash')) {
+            showBootFallback('استغرق التحميل وقتاً أطول من المعتاد');
+          }
+        }, 8000);
+      })();
+    </script>
+  </body>
+</html>
+

@@ -1,0 +1,36 @@
+{
+  "appId": "studio.ai.lionchat00.app",
+  "appName": "Lion Chat",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "backgroundColor": "#5B21B6",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": [
+      "lionchat00.ai.studio",
+      "*.ai.studio",
+      "*.firebaseapp.com",
+      "*.googleapis.com",
+      "accounts.google.com",
+      "*.run.app"
+    ]
+  },
+  "android": {
+    "backgroundColor": "#5B21B6",
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": false,
+    "overScrollMode": "never"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 900,
+      "launchAutoHide": true,
+      "backgroundColor": "#5B21B6",
+      "androidSplashResourceName": "splash",
+      "androidScaleType": "CENTER_CROP",
+      "showSpinner": false
+    }
+  }
+}

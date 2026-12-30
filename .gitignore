@@ -1,0 +1,16 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.aistudio/
+local-db-fallback.json
+local-db-fallback.json.tmp
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+*.tmp
+uploads/

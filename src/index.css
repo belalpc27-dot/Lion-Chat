@@ -1,0 +1,1231 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Cairo", "Tajawal", ui-sans-serif, system-ui, sans-serif;
+  
+  --color-gold: #F59E0B; /* Elevated Luxury Warm Gold */
+  --color-gold-bright: #FDE68A;
+  --color-royal-red: #6D28D9;
+  --color-royal-purple: #4C1D95;
+  --color-dark-bg: #0D0A18;
+  
+  --shadow-glow: 0 0 25px rgba(245, 158, 11, 0.28);
+  --shadow-inner: inset 0 2px 4px rgba(255, 255, 255, 0.05);
+}
+
+@layer base {
+  :root {
+    --safe-top: var(--lion-safe-top, env(safe-area-inset-top, 0px));
+    --safe-bottom: var(--lion-safe-bottom, env(safe-area-inset-bottom, 0px));
+  }
+  html, body, #root {
+    height: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    width: 100%;
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+    background-color: #0D0A18;
+    user-select: none;
+    -webkit-user-select: none;
+    -moz-user-select: none;
+    -ms-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  html.is-native-webview,
+  html.is-native-webview body,
+  html.is-native-webview #root {
+    height: 100%;
+    max-height: 100%;
+  }
+  body {
+    @apply bg-dark-bg text-white font-sans antialiased;
+    background: radial-gradient(circle at 50% 0%, #1E1338 0%, #0D0A18 100%);
+    direction: inherit;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-overflow-scrolling: touch;
+  }
+  html[dir="ltr"] .rtl-flip {
+    transform: scaleX(-1);
+  }
+  input, textarea, [contenteditable="true"] {
+    user-select: text !important;
+    -webkit-user-select: text !important;
+    -moz-user-select: text !important;
+    -ms-user-select: text !important;
+  }
+}
+
+/* Professional Background Patterns */
+.bg-mesh {
+  background-image: 
+    radial-gradient(at 0% 0%, rgba(124, 58, 237, 0.24) 0, transparent 50%), 
+    radial-gradient(at 50% 0%, rgba(245, 158, 11, 0.12) 0, transparent 50%), 
+    radial-gradient(at 100% 0%, rgba(76, 29, 149, 0.32) 0, transparent 50%);
+}
+
+.bg-dots {
+  background-image: radial-gradient(rgba(217, 170, 56, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.glass {
+  border: 1px solid rgba(139, 92, 246, 0.22);
+  background: rgba(16, 12, 30, 0.92);
+  transform: translateZ(0);
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
+}
+
+.gold-gradient-text {
+  @apply bg-clip-text text-transparent bg-gradient-to-r from-[#F59E0B] to-[#FDE68A];
+  /* Fallback for visibility */
+  -webkit-text-fill-color: transparent;
+  color: #f59e0b; 
+}
+
+.gold-gradient-bg {
+  background: linear-gradient(135deg, #D97706 0%, #F59E0B 100%);
+}
+
+.royal-gradient {
+  background: linear-gradient(135deg, rgba(91, 33, 182, 0.42) 0%, rgba(13, 10, 24, 0.65) 100%);
+}
+
+/* GPU-composited only animations (never animate box-shadow/border-color on mobile) */
+@keyframes speaking-pulse {
+  0%, 100% { 
+    transform: scale(1) translateZ(0); 
+    opacity: 0.94;
+  }
+  50% { 
+    transform: scale(1.06) translateZ(0); 
+    opacity: 1;
+  }
+}
+
+.animate-speaking {
+  animation: speaking-pulse 0.78s ease-in-out infinite;
+  border-color: #fde68a;
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.55);
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+@keyframes mic-ready-breathe {
+  0%, 100% {
+    transform: scale(1.03) translateZ(0);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.16) translateZ(0);
+    opacity: 0.85;
+  }
+}
+
+.animate-mic-ready {
+  animation: mic-ready-breathe 1.8s ease-in-out infinite;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+@keyframes ripple-scale-opacity-1 {
+  0% { transform: scale(1) translateZ(0); opacity: 0.92; }
+  100% { transform: scale(1.48) translateZ(0); opacity: 0; }
+}
+@keyframes ripple-scale-opacity-2 {
+  0% { transform: scale(1) translateZ(0); opacity: 0.78; }
+  100% { transform: scale(1.72) translateZ(0); opacity: 0; }
+}
+@keyframes ripple-scale-opacity-3 {
+  0% { transform: scale(1) translateZ(0); opacity: 0.6; }
+  100% { transform: scale(1.94) translateZ(0); opacity: 0; }
+}
+
+.animate-ripple-1 {
+  animation: ripple-scale-opacity-1 1.35s cubic-bezier(0.12, 0.75, 0.35, 1) infinite;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+.animate-ripple-2 {
+  animation: ripple-scale-opacity-2 1.35s cubic-bezier(0.12, 0.75, 0.35, 1) infinite;
+  animation-delay: 0.35s;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+.animate-ripple-3 {
+  animation: ripple-scale-opacity-3 1.35s cubic-bezier(0.12, 0.75, 0.35, 1) infinite;
+  animation-delay: 0.7s;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+@keyframes vip-mic-wave-expand {
+  0% { transform: scale3d(0.68, 0.68, 1); opacity: 0.94; }
+  55% { opacity: 0.56; }
+  100% { transform: scale3d(1.18, 1.18, 1); opacity: 0; }
+}
+
+@keyframes vip-mic-artwork-wave {
+  0% { transform: scale3d(0.76, 0.76, 1); opacity: 0.78; }
+  50% { opacity: 0.42; }
+  100% { transform: scale3d(1.22, 1.22, 1); opacity: 0; }
+}
+
+@keyframes vip-mic-core-breathe {
+  0%, 100% { transform: scale3d(0.95, 0.95, 1); opacity: 0.78; }
+  50% { transform: scale3d(1.03, 1.03, 1); opacity: 1; }
+}
+
+.vip-mic-wave-1 {
+  animation: vip-mic-wave-expand 1.14s cubic-bezier(0.16, 0.74, 0.32, 1) infinite;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.vip-mic-wave-2 {
+  animation: vip-mic-wave-expand 1.14s cubic-bezier(0.16, 0.74, 0.32, 1) 0.38s infinite;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.vip-mic-wave-3 {
+  animation: vip-mic-wave-expand 1.14s cubic-bezier(0.16, 0.74, 0.32, 1) 0.76s infinite;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.vip-mic-ring-wave {
+  animation: vip-mic-artwork-wave 1.28s cubic-bezier(0.18, 0.72, 0.34, 1) 0.14s infinite;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.vip-mic-core-breathe {
+  animation: vip-mic-core-breathe 0.95s ease-in-out infinite;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+@keyframes sound-bar-bounce {
+  0%, 100% { transform: scaleY(0.35) translateZ(0); }
+  50% { transform: scaleY(1) translateZ(0); }
+}
+
+.animate-sound-bar-1 {
+  transform-origin: bottom;
+  animation: sound-bar-bounce 0.55s ease-in-out infinite;
+  will-change: transform;
+}
+.animate-sound-bar-2 {
+  transform-origin: bottom;
+  animation: sound-bar-bounce 0.45s ease-in-out 0.15s infinite;
+  will-change: transform;
+}
+.animate-sound-bar-3 {
+  transform-origin: bottom;
+  animation: sound-bar-bounce 0.6s ease-in-out 0.28s infinite;
+  will-change: transform;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+}
+::-webkit-scrollbar-track {
+  @apply bg-transparent;
+}
+::-webkit-scrollbar-thumb {
+  @apply bg-gold/20 rounded-full hover:bg-gold/40 transition-colors;
+}
+
+/* Owner Dashboard Custom Desktop Scrollbar */
+.owner-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #94A3B8 #F1F5F9;
+  scroll-behavior: smooth;
+  overscroll-behavior-y: contain;
+}
+.owner-scroll::-webkit-scrollbar {
+  width: 7px !important;
+  height: 7px !important;
+  display: block !important;
+}
+.owner-scroll::-webkit-scrollbar-track {
+  background: #F1F5F9 !important;
+  border-radius: 9999px;
+  margin: 4px;
+}
+.owner-scroll::-webkit-scrollbar-thumb {
+  background: #94A3B8 !important;
+  border-radius: 9999px;
+  border: 1.5px solid #F1F5F9;
+  cursor: pointer;
+}
+.owner-scroll::-webkit-scrollbar-thumb:hover {
+  background: #64748B !important;
+}
+
+/* --- THEME CUSTOM OVERRIDES --- */
+
+/* Ramadan Theme override classes (Purple dusk & Golden sunset) */
+.theme-ramadan {
+  --theme-primary: #ffb13b;
+  --theme-accent: #ff8f00;
+  --theme-bg: #090317;
+  --theme-glow: 0 0 25px rgba(255, 177, 59, 0.25);
+  background: radial-gradient(circle at 50% 0%, #29124a 0%, #090317 100%) !important;
+}
+.theme-ramadan .bg-mesh {
+  background-image: 
+    radial-gradient(at 0% 0%, rgba(41, 18, 74, 0.4) 0, transparent 55%), 
+    radial-gradient(at 50% 0%, rgba(255, 177, 59, 0.08) 0, transparent 50%), 
+    radial-gradient(at 100% 0%, rgba(13, 6, 31, 0.75) 0, transparent 60%);
+}
+.theme-ramadan .bg-dots {
+  background-image: radial-gradient(rgba(255, 177, 59, 0.15) 1.2px, transparent 1.2px);
+  background-size: 20px 20px;
+}
+.theme-ramadan .gold-gradient-text {
+  background: linear-gradient(135deg, #ffb13b 0%, #ffe293 100%);
+  -webkit-text-fill-color: transparent;
+  -webkit-background-clip: text;
+  color: #ffb13b;
+}
+.theme-ramadan .royal-gradient {
+  background: linear-gradient(135deg, rgba(41, 18, 74, 0.45) 0%, rgba(13, 6, 31, 0.45) 100%);
+}
+.theme-ramadan .gold-gradient-bg {
+  background: linear-gradient(135deg, #ffb13b 0%, #fcd34d 100%);
+}
+.theme-ramadan .text-gold {
+  color: #ffb13b !important;
+}
+.theme-ramadan .border-gold\/10, 
+.theme-ramadan .border-gold\/20, 
+.theme-ramadan .border-gold\/30, 
+.theme-ramadan .border-gold\/50, 
+.theme-ramadan .border-gold\/15 {
+  border-color: rgba(255, 177, 59, 0.25);
+}
+.theme-ramadan .bg-gold\/10, .theme-ramadan .bg-gold\/15 {
+  background-color: rgba(255, 177, 59, 0.12);
+}
+
+/* Eid al-Fitr Theme override classes (Joyful teal-emerald & sweet candies) */
+.theme-eid-fitr {
+  --theme-primary: #10b981;
+  --theme-accent: #34d399;
+  --theme-bg: #041416;
+  --theme-glow: 0 0 25px rgba(16, 185, 129, 0.25);
+  background: radial-gradient(circle at 50% 0%, #063435 0%, #041416 100%) !important;
+}
+.theme-eid-fitr .bg-mesh {
+  background-image: 
+    radial-gradient(at 0% 0%, rgba(6, 44, 46, 0.45) 0, transparent 55%), 
+    radial-gradient(at 50% 0%, rgba(16, 185, 129, 0.08) 0, transparent 50%), 
+    radial-gradient(at 100% 0%, rgba(4, 20, 22, 0.75) 0, transparent 60%);
+}
+.theme-eid-fitr .bg-dots {
+  background-image: radial-gradient(rgba(16, 185, 129, 0.15) 1.2px, transparent 1.2px);
+  background-size: 20px 20px;
+}
+.theme-eid-fitr .gold-gradient-text {
+  background: linear-gradient(135deg, #10b981 0%, #a7f3d0 100%);
+  -webkit-text-fill-color: transparent;
+  -webkit-background-clip: text;
+  color: #10b981;
+}
+.theme-eid-fitr .royal-gradient {
+  background: linear-gradient(135deg, rgba(6, 44, 46, 0.45) 0%, rgba(4, 20, 22, 0.45) 100%);
+}
+.theme-eid-fitr .gold-gradient-bg {
+  background: linear-gradient(135deg, #10b981 0%, #34d399 100%);
+}
+.theme-eid-fitr .text-gold {
+  color: #10b981 !important;
+}
+.theme-eid-fitr .border-gold\/10, 
+.theme-eid-fitr .border-gold\/20, 
+.theme-eid-fitr .border-gold\/30, 
+.theme-eid-fitr .border-gold\/50, 
+.theme-eid-fitr .border-gold\/15 {
+  border-color: rgba(16, 185, 129, 0.25);
+}
+.theme-eid-fitr .bg-gold\/10, .theme-eid-fitr .bg-gold\/15 {
+  background-color: rgba(16, 185, 129, 0.12);
+}
+
+/* Eid al-Adha Theme override classes (Majestic desert green, lamb & Kaaba gold) */
+.theme-eid-adha {
+  --theme-primary: #84cc16;
+  --theme-accent: #a3e635;
+  --theme-bg: #071004;
+  --theme-glow: 0 0 25px rgba(132, 204, 22, 0.25);
+  background: radial-gradient(circle at 50% 0%, #173507 0%, #071004 100%) !important;
+}
+.theme-eid-adha .bg-mesh {
+  background-image: 
+    radial-gradient(at 0% 0%, rgba(23, 53, 7, 0.45) 0, transparent 55%), 
+    radial-gradient(at 50% 0%, rgba(132, 204, 22, 0.08) 0, transparent 50%), 
+    radial-gradient(at 100% 0%, rgba(7, 16, 4, 0.75) 0, transparent 60%);
+}
+.theme-eid-adha .bg-dots {
+  background-image: radial-gradient(rgba(132, 204, 22, 0.15) 1.2px, transparent 1.2px);
+  background-size: 20px 20px;
+}
+.theme-eid-adha .gold-gradient-text {
+  background: linear-gradient(135deg, #84cc16 0%, #d9f99d 100%);
+  -webkit-text-fill-color: transparent;
+  -webkit-background-clip: text;
+  color: #84cc16;
+}
+.theme-eid-adha .royal-gradient {
+  background: linear-gradient(135deg, rgba(23, 53, 7, 0.45) 0%, rgba(7, 16, 4, 0.45) 100%);
+}
+.theme-eid-adha .gold-gradient-bg {
+  background: linear-gradient(135deg, #84cc16 0%, #a3e635 100%);
+}
+.theme-eid-adha .text-gold {
+  color: #84cc16 !important;
+}
+.theme-eid-adha .border-gold\/10, 
+.theme-eid-adha .border-gold\/20, 
+.theme-eid-adha .border-gold\/30, 
+.theme-eid-adha .border-gold\/50, 
+.theme-eid-adha .border-gold\/15 {
+  border-color: rgba(132, 204, 22, 0.25);
+}
+.theme-eid-adha .bg-gold\/10, .theme-eid-adha .bg-gold\/15 {
+  background-color: rgba(132, 204, 22, 0.12);
+}
+
+/* Emoji Reaction Overlay: Full-Seat GPU-Composited Presentation */
+.emoji-reaction-overlay {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  box-sizing: border-box;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+.emoji-reaction-overlay svg,
+.emoji-svg-wrapper svg {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100% !important;
+  max-height: 100% !important;
+  object-fit: contain !important;
+  display: block !important;
+  pointer-events: none !important;
+}
+
+/* General Wrapper for Emojis in Previews & Sheets without overriding explicit Tailwind box sizes */
+.emoji-svg-wrapper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.emoji-svg-inline svg {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  display: block;
+}
+
+/* --- PHONE CONTAINER WORKFLOW --- */
+
+
+
+/* Retain 100% control inside the phone container by turning fixed elements to absolute on ALL screen sizes */
+.app-container .fixed {
+  position: absolute !important;
+}
+
+.app-container {
+  overflow-x: hidden !important;
+}
+
+@media (min-width: 768px) {
+  /* Restrict outer elements so scrollbars and margins look beautiful on desktop */
+  .app-container {
+    box-shadow: 0 25px 55px -10px rgba(0, 0, 0, 0.95), 0 0 1px 1px rgba(255, 255, 255, 0.12) !important;
+  }
+  
+  .app-container ::-webkit-scrollbar {
+    width: 4px;
+  }
+}
+
+/* Smartphone Mockup Notch Feature */
+.device-notch {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 110px;
+  height: 24px;
+  background-color: #1e2029;
+  border-radius: 20px;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.8);
+}
+
+.device-notch-camera {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #0e2030 0%, #000 100%);
+  margin-left: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.device-notch-speaker {
+  width: 28px;
+  height: 2px;
+  border-radius: 1px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* --- MOBILE HARDWARE ACCELERATION & ULTRA SMOOTH 60/120FPS PERFORMANCE --- */
+button, a, [role="button"], input, select, textarea {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* GPU acceleration for scrollable containers */
+.overflow-y-auto, .overflow-x-auto {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+/* Fast Arabic text layout without heavy ligature shaping lag on budget phones */
+body {
+  text-rendering: optimizeSpeed;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* GPU layer caching for animated components */
+.gpu-layer {
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  will-change: transform;
+}
+
+/* CSS containment for scrollable cards/rows (avoid paint containment so 3D frames and outer shadows aren't clipped) */
+.scroll-card {
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 92px;
+}
+
+.tab-pane-layer {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform: translate3d(0, 6px, 0);
+  will-change: opacity, transform;
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 1;
+}
+
+.tab-pane-layer[data-tab-active="true"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 2;
+}
+
+.tab-pane-layer[data-tab-active="false"] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(0, 6px, 0);
+  will-change: auto;
+  transition: opacity 180ms ease-out, transform 180ms ease-out;
+  z-index: 1;
+}
+
+.subtab-pane-layer {
+  opacity: 0;
+  pointer-events: none;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transform: translate3d(0, 0, 0);
+  will-change: opacity, transform;
+  transition: opacity 115ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.subtab-pane-layer[data-subtab-active="true"] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+  transition: opacity 115ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.subtab-pane-layer[data-subtab-active="false"] {
+  opacity: 0;
+  pointer-events: none;
+  transform: translate3d(0, 0, 0);
+  will-change: auto;
+}
+
+/* Pause continuous animations inside inactive hidden tabs and subtabs on all devices to stop background GPU drain */
+.tab-pane-layer[data-tab-active="false"] .animate-pulse,
+.tab-pane-layer[data-tab-active="false"] .animate-spin,
+.tab-pane-layer[data-tab-active="false"] .animate-bounce,
+.tab-pane-layer[data-tab-active="false"] .animate-ping,
+.tab-pane-layer[data-tab-active="false"] .medal-emblem-float,
+.tab-pane-layer[data-tab-active="false"] .lucky-gold-rays-spin,
+.tab-pane-layer[data-tab-active="false"] .lucky-orb-glow-pulse,
+.tab-pane-layer[data-tab-active="false"] .lucky-orb-sheen,
+.tab-pane-layer[data-tab-active="false"] .slots-rays-spin,
+.tab-pane-layer[data-tab-active="false"] .bf-hand-tap,
+.tab-pane-layer[data-tab-active="false"] .ls-safe-halo,
+.tab-pane-layer[data-tab-active="false"] .ls-dest-marker,
+.subtab-pane-layer[data-subtab-active="false"] .animate-pulse,
+.subtab-pane-layer[data-subtab-active="false"] .animate-spin,
+.subtab-pane-layer[data-subtab-active="false"] .animate-bounce,
+.subtab-pane-layer[data-subtab-active="false"] .animate-ping,
+.subtab-pane-layer[data-subtab-active="false"] .medal-emblem-float,
+.subtab-pane-layer[data-subtab-active="false"] .lucky-gold-rays-spin,
+.subtab-pane-layer[data-subtab-active="false"] .lucky-orb-glow-pulse,
+.subtab-pane-layer[data-subtab-active="false"] .lucky-orb-sheen,
+.subtab-pane-layer[data-subtab-active="false"] .slots-rays-spin,
+.subtab-pane-layer[data-subtab-active="false"] .bf-hand-tap {
+  animation-play-state: paused !important;
+}
+
+/* Native Android WebView (Capacitor APK) rock-solid 60fps smoothness overrides */
+html.is-native-webview .tab-pane-layer,
+html.is-native-webview .subtab-pane-layer {
+  backface-visibility: hidden !important;
+  -webkit-backface-visibility: hidden !important;
+}
+
+html.is-native-webview [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.is-native-webview [class*="drop-shadow"] {
+  filter: none !important;
+}
+
+html.is-native-webview [class*="transition-all"]:not(.game-layer-isolated):not(.game-layer-isolated *) {
+  transition-property: transform, opacity !important;
+  transition-duration: 95ms !important;
+}
+
+html.is-native-webview .scroll-card {
+  contain: layout style !important;
+  content-visibility: auto;
+  contain-intrinsic-size: 82px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06) !important;
+}
+
+html.is-native-webview [class*="shadow-[0_3px_12px"],
+html.is-native-webview [class*="shadow-[0_10px_25px"],
+html.is-native-webview [class*="shadow-xl"],
+html.is-native-webview [class*="shadow-2xl"] {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1) !important;
+}
+
+html.is-native-webview .slots-reel-strip {
+  filter: none !important;
+}
+
+html.is-native-webview .gpu-layer {
+  will-change: transform, opacity;
+}
+
+html.is-native-webview .overflow-y-auto {
+  overscroll-behavior: none;
+  scroll-behavior: auto !important;
+  touch-action: pan-y;
+}
+
+html.is-native-webview .overflow-x-auto {
+  overscroll-behavior-x: contain;
+  scroll-behavior: auto !important;
+  touch-action: pan-x pan-y;
+}
+
+html.is-native-webview .overflow-x-auto.overflow-y-auto {
+  overscroll-behavior: none;
+  scroll-behavior: auto !important;
+  touch-action: auto;
+}
+
+/* Pause all background animations inside inactive tabs, subtabs, and covered overlays across all devices */
+.tab-pane-layer[data-tab-active="false"] *,
+.subtab-pane-layer[data-subtab-active="false"] *,
+[data-covered="true"] * {
+  animation-play-state: paused !important;
+  will-change: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse, .animate-bounce, .animate-ping {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .tab-pane-layer,
+  .tab-pane-layer[data-tab-active="true"],
+  .subtab-pane-layer,
+  .subtab-pane-layer[data-subtab-active="true"] {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Wheel Marquee LEDs (GPU opacity-only, defined once globally to avoid inline <style> re-parsing) */
+@keyframes wheel-led-a {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+@keyframes wheel-led-b {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+.fruit77-led-a,
+.bf-led-a {
+  background-color: #FEF08A;
+  animation: wheel-led-a 1s ease-in-out infinite;
+  will-change: opacity;
+}
+.fruit77-led-b,
+.bf-led-b {
+  background-color: #F59E0B;
+  animation: wheel-led-b 1s ease-in-out infinite;
+  will-change: opacity;
+}
+
+@keyframes f77-sheet-up {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Silky GPU-Composited Lucky Gifts & Flying Trajectory Animations */
+@keyframes gift-flight-arc {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.5) rotate(-8deg);
+    opacity: 0;
+  }
+  16% {
+    transform: translate3d(calc(var(--mid-dx, 0px) * 0.18), calc(var(--mid-dy, 0px) * 0.18 - 10px), 0) scale(1.14) rotate(3deg);
+    opacity: 1;
+  }
+  55% {
+    transform: translate3d(var(--mid-dx, 0px), var(--mid-dy, 0px), 0) scale(0.98) rotate(-3deg);
+    opacity: 1;
+  }
+  86% {
+    transform: translate3d(calc(var(--end-dx, 0px) * 0.92), calc(var(--end-dy, 0px) * 0.92), 0) scale(0.68) rotate(4deg);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(var(--end-dx, 0px), var(--end-dy, 0px), 0) scale(0.42) rotate(6deg);
+    opacity: 0;
+  }
+}
+
+.gift-flight-arc {
+  animation: gift-flight-arc 1.15s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+@keyframes lucky-popup-rise {
+  0% {
+    transform: translate3d(0, 6px, 0) scale(0.8);
+    opacity: 0;
+  }
+  18% {
+    transform: translate3d(0, -14px, 0) scale(1.08);
+    opacity: 1;
+  }
+  76% {
+    transform: translate3d(0, -48px, 0) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(0, -64px, 0) scale(0.95);
+    opacity: 0;
+  }
+}
+
+.lucky-popup-rise {
+  animation: lucky-popup-rise 1.05s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+@keyframes lucky-gold-rays-spin {
+  0% {
+    transform: rotate(0deg) translateZ(0);
+  }
+  100% {
+    transform: rotate(360deg) translateZ(0);
+  }
+}
+
+.lucky-gold-rays-spin {
+  animation: lucky-gold-rays-spin 16s linear infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+@keyframes lucky-coin-burst {
+  0% {
+    transform: translate3d(0, -18px, 0) scale(0.45) rotate(0deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--tx, 0px), var(--ty, 180px), 0) scale(1) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+.lucky-coin-burst {
+  animation: lucky-coin-burst var(--dur, 1.5s) cubic-bezier(0.2, 0.7, 0.4, 1) var(--delay, 0s) forwards;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+@keyframes lucky-orb-glow-pulse {
+  0%, 100% {
+    transform: scale(0.96) translateZ(0);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.06) translateZ(0);
+    opacity: 1;
+  }
+}
+
+.lucky-orb-glow-pulse {
+  animation: lucky-orb-glow-pulse 1.9s ease-in-out infinite;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+@keyframes lucky-orb-sheen {
+  0% {
+    transform: translate3d(-120%, -120%, 0) rotate(25deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.55;
+  }
+  65%, 100% {
+    transform: translate3d(135%, 135%, 0) rotate(25deg);
+    opacity: 0;
+  }
+}
+
+.lucky-orb-sheen {
+  animation: lucky-orb-sheen 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+/* Multi-touch zero-delay betting zones & 60fps tactile chip pop animations */
+.touch-bet-zone {
+  touch-action: none !important;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+@keyframes bet-slot-pop {
+  0% {
+    transform: scale3d(0.92, 0.92, 1);
+  }
+  45% {
+    transform: scale3d(1.06, 1.06, 1);
+  }
+  100% {
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+.bet-slot-pop {
+  animation: bet-slot-pop 165ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+@keyframes bet-chip-float {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, 6px, 0) scale(0.76);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(-50%, -4px, 0) scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -26px, 0) scale(0.92);
+  }
+}
+
+.bet-chip-float {
+  animation: bet-chip-float 430ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+/* Pause background room/tab CSS animations & backdrop blurs while a game is open to prevent WebView/PWA frame jitter */
+.game-bg-paused .animate-pulse,
+.game-bg-paused .animate-spin,
+.game-bg-paused .animate-bounce,
+.game-bg-paused .animate-ping,
+.game-bg-paused .animate-ripple-1,
+.game-bg-paused .animate-ripple-2,
+.game-bg-paused .animate-ripple-3,
+.game-bg-paused .animate-sound-bar-1,
+.game-bg-paused .animate-sound-bar-2,
+.game-bg-paused .animate-sound-bar-3,
+.game-bg-paused .animate-mic-ready,
+.game-bg-paused .animate-speaking,
+.game-bg-paused .vip-mic-wave-1,
+.game-bg-paused .vip-mic-wave-2,
+.game-bg-paused .vip-mic-wave-3,
+.game-bg-paused .vip-mic-ring-wave,
+.game-bg-paused .vip-mic-core-breathe,
+.game-bg-paused .medal-emblem-float,
+.game-bg-paused .lucky-gold-rays-spin,
+.game-bg-paused .lucky-orb-glow-pulse,
+.game-bg-paused .lucky-orb-sheen,
+.game-bg-paused .gift-flight-arc,
+.game-bg-paused .lucky-coin-burst,
+.game-bg-paused .slots-rays-spin,
+.game-bg-paused .bf-hand-tap,
+.game-bg-paused .fruit77-led-a,
+.game-bg-paused .fruit77-led-b,
+.game-bg-paused .bf-led-a,
+.game-bg-paused .bf-led-b,
+.game-bg-paused .ls-safe-halo,
+.game-bg-paused .ls-dest-marker {
+  animation-play-state: paused !important;
+}
+
+.game-bg-paused .backdrop-blur-xs,
+.game-bg-paused .backdrop-blur-sm,
+.game-bg-paused .backdrop-blur-md {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Dedicated GPU compositing layer for game cabinets in Android WebView / PWABuilder */
+.game-layer-isolated {
+  transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  contain: layout style paint;
+}
+
+@keyframes bf-hand-tap {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-2px, -3px, 0) scale(0.95);
+  }
+}
+
+.bf-hand-tap {
+  animation: bf-hand-tap 1.4s ease-in-out infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+@keyframes medal-emblem-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+.medal-emblem-float {
+  animation: medal-emblem-float 3.2s ease-in-out infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .medal-emblem-float,
+  .slots-rays-spin,
+  .slots-win-pop,
+  .slots-coin-burst {
+    animation: none !important;
+  }
+}
+
+@keyframes slots-rays-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.slots-rays-spin {
+  animation: slots-rays-spin 11s linear infinite;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+@keyframes slots-win-pop {
+  0% {
+    transform: translate3d(0, 14px, 0) scale(0.42);
+    opacity: 0;
+  }
+  58% {
+    transform: translate3d(0, -4px, 0) scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+}
+
+.slots-win-pop {
+  animation: slots-win-pop 0.44s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+@keyframes slots-coin-burst {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.35) rotate(0deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--coin-tx, 0px), var(--coin-ty, 0px), 0) scale(1) rotate(var(--coin-rot, 180deg));
+    opacity: 0;
+  }
+}
+
+.slots-coin-burst {
+  animation: slots-coin-burst 0.95s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+/* --- Ludo Board Safe Cell & Destination Markers --- */
+.ls-safe-halo {
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.85) 0%,
+    rgba(255, 224, 138, 0.34) 46%,
+    transparent 72%
+  );
+  animation: ls-safe-pulse 2.8s ease-in-out infinite;
+}
+@keyframes ls-safe-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 0.85; transform: scale(1.1); }
+}
+
+.ls-dest-marker {
+  animation: ls-dest-pulse 1.15s ease-in-out infinite;
+}
+@keyframes ls-dest-pulse {
+  0%, 100% { opacity: 0.95; transform: translate(-50%, -50%) scale(1); }
+  50% { opacity: 0.55; transform: translate(-50%, -50%) scale(1.18); }
+}
+
+/* Virtualized room chat rows: skip offscreen layout & paint work cleanly */
+.chat-msg-row {
+  contain: layout style;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
+
+/* Pure GPU-composited frame artwork animations (replaces JS rAF loops for zero-jank mid/low device rendering) */
+@keyframes lion-spin-cw {
+  from { transform: rotate(0deg) translateZ(0); }
+  to { transform: rotate(360deg) translateZ(0); }
+}
+@keyframes lion-spin-ccw {
+  from { transform: rotate(0deg) translateZ(0); }
+  to { transform: rotate(-360deg) translateZ(0); }
+}
+@keyframes lion-wing-l {
+  0%, 100% { transform: rotate(0deg) scaleX(1) translateZ(0); }
+  25% { transform: rotate(-7deg) scaleX(0.94) translateZ(0); }
+  50% { transform: rotate(2.5deg) scaleX(1.03) translateZ(0); }
+  75% { transform: rotate(-5.5deg) scaleX(0.95) translateZ(0); }
+}
+@keyframes lion-wing-r {
+  0%, 100% { transform: rotate(0deg) scaleX(1) translateZ(0); }
+  25% { transform: rotate(7deg) scaleX(0.94) translateZ(0); }
+  50% { transform: rotate(-2.5deg) scaleX(1.03) translateZ(0); }
+  75% { transform: rotate(5.5deg) scaleX(0.95) translateZ(0); }
+}
+@keyframes lion-ember-rise {
+  0% { transform: translate3d(0, 4px, 0) scale(0.4); opacity: 0; }
+  45% { transform: translate3d(0, calc(var(--ember-rise-y, -26px) * 0.45), 0) scale(1.1); opacity: 1; }
+  100% { transform: translate3d(0, var(--ember-rise-y, -26px), 0) scale(0.3); opacity: 0; }
+}
+@keyframes lion-aura-twinkle {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(0.65); opacity: 0.2; }
+  50% { transform: translate3d(0, -4px, 0) scale(1.3); opacity: 1; }
+}
+@keyframes lion-star-twinkle {
+  0%, 100% { transform: scale(0.6) rotate(0deg) translateZ(0); opacity: 0.15; }
+  50% { transform: scale(1.35) rotate(45deg) translateZ(0); opacity: 1; }
+  99% { transform: scale(0.6) rotate(90deg) translateZ(0); opacity: 0.15; }
+}
+@keyframes lion-sparkle-twinkle {
+  0%, 100% { transform: scale(0.55) translateZ(0); opacity: 0.15; }
+  50% { transform: scale(1.25) translateZ(0); opacity: 1; }
+}
+@keyframes lion-opacity-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+.lion-spin-cw {
+  animation: lion-spin-cw var(--lion-dur, 10s) linear infinite;
+  will-change: transform;
+}
+.lion-spin-ccw {
+  animation: lion-spin-ccw var(--lion-dur, 12s) linear infinite;
+  will-change: transform;
+}
+.lion-wing-l {
+  animation: lion-wing-l 2.6s ease-in-out infinite;
+  will-change: transform;
+}
+.lion-wing-r {
+  animation: lion-wing-r 2.6s ease-in-out infinite;
+  will-change: transform;
+}
+.lion-ember-rise {
+  animation: lion-ember-rise 1.6s ease-out infinite;
+  will-change: transform, opacity;
+}
+.lion-aura-twinkle {
+  animation: lion-aura-twinkle 2.1s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+.lion-star-twinkle {
+  animation: lion-star-twinkle 2.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+.lion-sparkle-twinkle {
+  animation: lion-sparkle-twinkle 2.1s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+.lion-opacity-pulse {
+  animation: lion-opacity-pulse 2.2s ease-in-out infinite;
+  will-change: opacity;
+}
+
+.game-bg-paused .lion-spin-cw,
+.game-bg-paused .lion-spin-ccw,
+.game-bg-paused .lion-wing-l,
+.game-bg-paused .lion-wing-r,
+.game-bg-paused .lion-ember-rise,
+.game-bg-paused .lion-aura-twinkle,
+.game-bg-paused .lion-star-twinkle,
+.game-bg-paused .lion-sparkle-twinkle,
+.game-bg-paused .lion-opacity-pulse {
+  animation-play-state: paused !important;
+}
+
+/* Android Material-style pull-to-refresh GPU-only animations */
+@keyframes ptr-material-spin {
+  from {
+    transform: rotate(0deg) translateZ(0);
+  }
+  to {
+    transform: rotate(360deg) translateZ(0);
+  }
+}
+
+.ptr-material-spin {
+  animation: ptr-material-spin 0.72s linear infinite;
+  will-change: transform;
+}
+
+@keyframes ptr-check-pop {
+  0% {
+    transform: scale(0.55) translateZ(0);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.12) translateZ(0);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) translateZ(0);
+    opacity: 1;
+  }
+}
+
+.ptr-check-pop {
+  animation: ptr-check-pop 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes ptr-rooms-refresh {
+  0% {
+    opacity: 0.72;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.ptr-rooms-refresh {
+  animation: ptr-rooms-refresh 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
