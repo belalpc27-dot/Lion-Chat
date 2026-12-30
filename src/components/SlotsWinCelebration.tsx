@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { CoinEmblem3D } from './CoinEmblem3D.tsx';
 import { useAppI18n } from '../utils/i18n.tsx';
 
@@ -122,7 +122,7 @@ export const SlotsWinCelebration: React.FC<SlotsWinCelebrationProps> = React.mem
   }) => {
     const { dir } = useAppI18n();
     const cfg = TIER_CONFIG[tier];
-    const [displayAmount, setDisplayAmount] = useState<number>(0);
+    const amountTextRef = useRef<HTMLSpanElement | null>(null);
     const onCompleteRef = useRef(onComplete);
     onCompleteRef.current = onComplete;
     const onTickRef = useRef(onTickSound);
@@ -146,13 +146,16 @@ export const SlotsWinCelebration: React.FC<SlotsWinCelebrationProps> = React.mem
     }, [cfg.coinCount, isPerformanceMode]);
 
     useEffect(() => {
-      setDisplayAmount(0);
+      if (amountTextRef.current) {
+        amountTextRef.current.textContent = '+0';
+      }
 
       const speedScale = isTurbo ? 0.65 : 1;
       const countMs = Math.max(480, Math.round(cfg.countUpMs * speedScale));
       const holdMs = Math.max(700, Math.round(cfg.holdMs * speedScale));
       const startAt = performance.now();
       let lastTickAt = 0;
+      let lastShownVal = -1;
       let rafId = 0;
       let dismissTimer: ReturnType<typeof setTimeout> | null = null;
       let cancelled = false;
@@ -164,7 +167,10 @@ export const SlotsWinCelebration: React.FC<SlotsWinCelebrationProps> = React.mem
         // Smooth easeOutQuart so numbers accelerate fast then land crisply
         const eased = 1 - Math.pow(1 - p, 4);
         const currentVal = p >= 1 ? amount : Math.floor(amount * eased);
-        setDisplayAmount(currentVal);
+        if (currentVal !== lastShownVal && amountTextRef.current) {
+          lastShownVal = currentVal;
+          amountTextRef.current.textContent = `+${currentVal.toLocaleString('en-US')}`;
+        }
 
         if (p < 0.96 && now - lastTickAt >= 75) {
           lastTickAt = now;
@@ -371,10 +377,11 @@ export const SlotsWinCelebration: React.FC<SlotsWinCelebrationProps> = React.mem
           >
             <CoinEmblem3D className="w-7 h-7" />
             <span
+              ref={amountTextRef}
               className="text-[24px] font-black text-white tabular-nums tracking-tight leading-none"
               style={{ textShadow: '0 2px 6px rgba(0,0,0,0.9), 0 0 12px rgba(250,204,21,0.45)' }}
             >
-              +{displayAmount.toLocaleString('en-US')}
+              +0
             </span>
           </div>
         </div>

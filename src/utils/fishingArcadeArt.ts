@@ -923,9 +923,13 @@ function getFishEffectScratchContext(): { canvas: HTMLCanvasElement; ctx: Canvas
   if (typeof document === 'undefined') return null;
   if (!fishEffectScratchCanvas) {
     fishEffectScratchCanvas = document.createElement('canvas');
-    fishEffectScratchCanvas.width = 480;
-    fishEffectScratchCanvas.height = 360;
+    fishEffectScratchCanvas.width = 560;
+    fishEffectScratchCanvas.height = 420;
     fishEffectScratchCtx = fishEffectScratchCanvas.getContext('2d');
+    if (fishEffectScratchCtx) {
+      fishEffectScratchCtx.imageSmoothingEnabled = true;
+      fishEffectScratchCtx.imageSmoothingQuality = 'high';
+    }
   }
   if (!fishEffectScratchCtx) return null;
   return { canvas: fishEffectScratchCanvas, ctx: fishEffectScratchCtx };
@@ -955,7 +959,7 @@ function drawDeformedFishSprite(
 ) {
   const halfW = drawW * 0.5;
   const halfH = drawH * 0.5;
-  const overlap = 0.65; // tiny sub-pixel overlap prevents seam hairlines
+  const overlap = 0.85; // sub-pixel overlap prevents hairline seams at high DPR
 
   if (type === 'ZEBRA_FISH' || type === 'EMERALD_FISH') {
     // True carangiform traveling S-wave: steady nose (u=1), silky mid-body flex, crisp tail whip (u=0)
@@ -1993,18 +1997,20 @@ export function drawArticulatedFish(
       const sw = scratch.canvas.width;
       const sh = scratch.canvas.height;
       const dctx = scratch.ctx;
-      const zoom = 1.45;
+      const zoom = Math.min(1.45, Math.max(1.0, Math.min((sw * 0.84) / Math.max(1, drawW), (sh * 0.84) / Math.max(1, drawH))));
       dctx.save();
       dctx.globalCompositeOperation = 'source-over';
+      dctx.imageSmoothingEnabled = true;
+      dctx.imageSmoothingQuality = 'high';
       dctx.clearRect(0, 0, sw, sh);
       dctx.translate(sw * 0.5, sh * 0.5);
       renderAnimContent(dctx, drawW * zoom, drawH * zoom);
       dctx.setTransform(1, 0, 0, 1, 0, 0);
       dctx.globalCompositeOperation = 'source-atop';
       if (hitFlash > 0.05) {
-        dctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.78, hitFlash * 0.78)})`;
+        dctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.72, hitFlash * 0.72)})`;
       } else {
-        dctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
+        dctx.fillStyle = 'rgba(56, 189, 248, 0.36)';
       }
       dctx.fillRect(0, 0, sw, sh);
       dctx.restore();
@@ -2091,8 +2097,11 @@ export function drawArticulatedFish(
       const sw = scratch.canvas.width;
       const sh = scratch.canvas.height;
       const dctx = scratch.ctx;
+      const zoom = Math.min(1.85, Math.max(1.0, Math.min((sw * 0.84) / Math.max(1, drawW), (sh * 0.84) / Math.max(1, drawH))));
       dctx.save();
       dctx.globalCompositeOperation = 'source-over';
+      dctx.imageSmoothingEnabled = true;
+      dctx.imageSmoothingQuality = 'high';
       dctx.clearRect(0, 0, sw, sh);
       dctx.translate(sw * 0.5, sh * 0.5);
       drawDeformedFishSprite(
@@ -2100,8 +2109,8 @@ export function drawArticulatedFish(
         spriteImg,
         srcW,
         srcH,
-        drawW * 1.85,
-        drawH * 1.85,
+        drawW * zoom,
+        drawH * zoom,
         type,
         phase,
         localTurnBend,
@@ -2110,13 +2119,13 @@ export function drawArticulatedFish(
       dctx.setTransform(1, 0, 0, 1, 0, 0);
       dctx.globalCompositeOperation = 'source-atop';
       if (hitFlash > 0.05) {
-        dctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.78, hitFlash * 0.78)})`;
+        dctx.fillStyle = `rgba(255, 255, 255, ${Math.min(0.72, hitFlash * 0.72)})`;
       } else {
-        dctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
+        dctx.fillStyle = 'rgba(56, 189, 248, 0.36)';
       }
       dctx.fillRect(0, 0, sw, sh);
       dctx.restore();
-      const inv = 1 / 1.85;
+      const inv = 1 / zoom;
       ctx.drawImage(scratch.canvas, -sw * 0.5 * inv, -sh * 0.5 * inv, sw * inv, sh * inv);
     } else {
       drawDeformedFishSprite(ctx, spriteImg, srcW, srcH, drawW, drawH, type, phase, localTurnBend, timeSec);

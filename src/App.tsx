@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Component, ReactNode, ErrorInfo, useState, useEffect, useRef, useMemo, useCallback, FormEvent, ChangeEvent, lazy, Suspense, memo, MutableRefObject } from 'react';
+import { Component, ReactNode, ErrorInfo, useState, useEffect, useRef, useMemo, useCallback, FormEvent, ChangeEvent, lazy, Suspense, memo, MutableRefObject, startTransition } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Home, 
@@ -184,12 +184,12 @@ function sanitizeCustomButtonsList(list: any[]): any[] {
 const DEFAULT_ROOM_BACKGROUND = '/assets/aistudio/image_d579b94b.webp';
 const SearchModal = lazy(() => import('./components/SearchModal.tsx').then((m) => ({ default: m.SearchModal })));
 import { HomeScreen } from './components/HomeScreen.tsx';
-import { MessagesScreen } from './components/MessagesScreen.tsx';
-import { ProfileScreen } from './components/ProfileScreen.tsx';
-import { LoginScreen } from './components/LoginScreen.tsx';
+const MessagesScreen = lazy(() => import('./components/MessagesScreen.tsx').then((m) => ({ default: m.MessagesScreen })));
+const ProfileScreen = lazy(() => import('./components/ProfileScreen.tsx').then((m) => ({ default: m.ProfileScreen })));
+const LoginScreen = lazy(() => import('./components/LoginScreen.tsx').then((m) => ({ default: m.LoginScreen })));
 import { RoomAudioSfuClient, detectOpusWebCodecsSupport } from './utils/roomAudioSfu.ts';
 import { CloudflareRoomAudioClient, type SfuPublisherInfo } from './utils/cloudflareRoomAudio.ts';
-import { useRoomKeepAwake } from './hooks/useRoomKeepAwake.ts';
+import { useRoomKeepAwake, syncNativeVoiceMicActive } from './hooks/useRoomKeepAwake.ts';
 import {
   setAuthToken,
   clearAuthToken,
@@ -234,7 +234,8 @@ import {
 import { BottomNavMedallion } from './components/RoyalPalaceDecor.tsx';
 const WalletBalanceModal = lazy(() => import('./components/WalletBalanceModal.tsx').then((m) => ({ default: m.WalletBalanceModal })));
 const RechargeAgencyModal = lazy(() => import('./components/RechargeAgencyModal.tsx').then((m) => ({ default: m.RechargeAgencyModal })));
-import { GiftSheet, GiftItem, RoomParticipant, GIFTS_CATALOG } from './components/GiftSheet.tsx';
+const GiftSheet = lazy(() => import('./components/GiftSheet.tsx').then((m) => ({ default: m.GiftSheet })));
+import { GiftItem, RoomParticipant, GIFTS_CATALOG } from './data/giftsCatalog.ts';
 import { GiftSvgArt, GiftImpactEffectSvg, GiftEffectType, preloadLuckyVisualAssets } from './components/GiftSvgArt.tsx';
 import type { ActiveGiftShowcase } from './components/GiftFullScreenShowcase.tsx';
 const GiftFullScreenShowcase = lazy(() => import('./components/GiftFullScreenShowcase.tsx').then((m) => ({ default: m.GiftFullScreenShowcase })));
@@ -327,7 +328,7 @@ import { resolveFamilyImageSrc } from './utils/familyImages.ts';
 import { evaluateUserHonorMedals, getMedalTierArtwork, HONOR_MEDALS_CATALOG } from './data/honorMedalsCatalog.ts';
 import { HonorMedalEmblem } from './components/HonorMedalEmblem.tsx';
 const EditProfileScreen = lazy(() => import('./components/EditProfileScreen.tsx').then((m) => ({ default: m.EditProfileScreen })));
-import { MomentsScreen } from './components/MomentsScreen.tsx';
+const MomentsScreen = lazy(() => import('./components/MomentsScreen.tsx').then((m) => ({ default: m.MomentsScreen })));
 const NotificationsModal = lazy(() => import('./components/NotificationsModal.tsx').then((m) => ({ default: m.NotificationsModal })));
 const ReportModal = lazy(() => import('./components/ReportModal.tsx').then((m) => ({ default: m.ReportModal })));
 const ReferralModal = lazy(() => import('./components/ReferralModal.tsx').then((m) => ({ default: m.ReferralModal })));
@@ -979,6 +980,19 @@ export default function App() {
     } catch {}
     return 'rooms';
   });
+  const [visitedTabs, setVisitedTabs] = useState<{ moments: boolean; chat: boolean; profile: boolean }>({
+    moments: currentPage === 'moments',
+    chat: currentPage === 'chat',
+    profile: currentPage === 'profile',
+  });
+  const navigateToMainTab = useCallback((tab: 'rooms' | 'moments' | 'chat' | 'profile') => {
+    if (tab !== 'rooms') {
+      setVisitedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
+    }
+    startTransition(() => {
+      setCurrentPage(tab);
+    });
+  }, []);
   const [isLowPerformanceMode, setIsLowPerformanceMode] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -1527,11 +1541,6 @@ export default function App() {
   const [isGoogleAuthLoading, setIsGoogleAuthLoading] = useState(false);
 
   useEffect(() => {
-    const unsubscribe = subscribeFirebaseAuth(() => {});
-    return unsubscribe;
-  }, []);
-
-  useEffect(() => {
     if (otpCooldown <= 0) return;
     const timer = window.setInterval(() => {
       setOtpCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
@@ -1579,8 +1588,18 @@ export default function App() {
   // Real-time live online user counts per room
   const [liveRoomCounts, setLiveRoomCounts] = useState<Record<string, number>>({});
 
+  const roomsPersistedInitRef = useRef(false);
   useEffect(() => {
-    localStorage.setItem('app_rooms', JSON.stringify(rooms));
+    if (!roomsPersistedInitRef.current) {
+      roomsPersistedInitRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem('app_rooms', JSON.stringify(rooms));
+      } catch {}
+    }, 450);
+    return () => window.clearTimeout(timer);
   }, [rooms]);
   const roomsRef = useRef<Room[]>(rooms);
   useEffect(() => {
@@ -1596,42 +1615,6 @@ export default function App() {
   useEffect(() => {
     registeredUsersRef.current = registeredUsers;
   }, [registeredUsers]);
-
-  useEffect(() => {
-    // Permanently purge legacy/deleted accounts (53502, demo 10000 / عضو تجريبي, سمو الأمير) locally if present
-    try {
-      const curr = localStorage.getItem('current_user');
-      if (curr) {
-        const p = JSON.parse(curr);
-        const pName = String(p?.name || '');
-        const pEmail = String(p?.email || '').trim().toLowerCase();
-        if (
-          p &&
-          (Number(p.id) === 53502 ||
-            Number(p.id) === 10000 ||
-            pEmail === 'owner2@arabvoice.com' ||
-            pEmail === 'demo@arabvoice.com' ||
-            pName.includes('عضو تجريبي') ||
-            (pName.includes('سمو الأمير') && Number(p.id) !== 52464))
-        ) {
-          localStorage.removeItem('current_user');
-          sessionStorage.removeItem('tab_current_user');
-          setUser(INITIAL_USER);
-          setIsLoggedIn(false);
-        }
-      }
-      const reg = localStorage.getItem('registered_users');
-      if (reg) {
-        const list = JSON.parse(reg);
-        if (Array.isArray(list)) {
-          const filtered = list.filter((u: any) => !isPurgedLegacyAccount(u));
-          localStorage.setItem('registered_users', JSON.stringify(filtered));
-        }
-      }
-    } catch (e) {
-      console.warn("Purge legacy accounts error:", e);
-    }
-  }, []);
 
   useEffect(() => {
     if (!isLoggedIn) return;
@@ -3062,9 +3045,9 @@ export default function App() {
     });
     return () => cancelAnimationFrame(rafId);
   }, [currentPage, activeRoom, isRoomMinimized, selectedGame]);
-  // Warm secondary lazy modals/pages gently during true idle time without competing with first user taps
+  // Warm secondary lazy pages/modals gently during true idle AFTER splash completes
   useEffect(() => {
-    if (!isLoggedIn) return;
+    if (!isLoggedIn || showWelcomePoster) return;
     let cancelled = false;
     let timerId: number | null = null;
     let idleId: number | null = null;
@@ -3075,7 +3058,18 @@ export default function App() {
     window.addEventListener('pointerdown', markInteraction, { passive: true });
     window.addEventListener('keydown', markInteraction, { passive: true });
 
+    const prewarmTabAfterLoad = (tab: 'chat' | 'profile' | 'moments') => {
+      if (cancelled) return;
+      startTransition(() => {
+        setVisitedTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
+      });
+    };
+
     const loaders: Array<() => Promise<unknown>> = [
+      () => import('./components/MessagesScreen.tsx').then(() => prewarmTabAfterLoad('chat')),
+      () => import('./components/ProfileScreen.tsx').then(() => prewarmTabAfterLoad('profile')),
+      () => import('./components/MomentsScreen.tsx').then(() => prewarmTabAfterLoad('moments')),
+      () => import('./components/GiftSheet.tsx'),
       () => import('./components/SearchModal.tsx'),
       () => import('./components/WalletBalanceModal.tsx'),
       () => import('./components/StoreModal.tsx'),
@@ -3102,11 +3096,12 @@ export default function App() {
             scheduleNext(450);
             return;
           }
-          const loader = loaders[idx++];
+          const currentIdx = idx++;
+          const loader = loaders[currentIdx];
           Promise.resolve()
             .then(loader)
             .catch(() => {})
-            .finally(() => scheduleNext(320));
+            .finally(() => scheduleNext(currentIdx < 3 ? 650 : 320));
         };
         const ric = (window as any).requestIdleCallback;
         if (typeof ric === 'function') {
@@ -3116,7 +3111,7 @@ export default function App() {
         }
       }, delayMs);
     };
-    scheduleNext(1500);
+    scheduleNext(650);
     return () => {
       cancelled = true;
       window.removeEventListener('pointerdown', markInteraction);
@@ -3125,7 +3120,7 @@ export default function App() {
       const cic = (window as any).cancelIdleCallback;
       if (idleId !== null && typeof cic === 'function') cic(idleId);
     };
-  }, [isLoggedIn]);
+  }, [isLoggedIn, showWelcomePoster]);
   const lastCustomButtonsUpdateTimeRef = useRef<number>(0);
   const [brokenGameImages, setBrokenGameImages] = useState<Record<string, string>>({});
   const [customButtons, setCustomButtons] = useState<any[]>(() => {
@@ -4579,9 +4574,6 @@ export default function App() {
 
     // Ensure Chrome / Android WebView registers user activation on first touch so guard entry is never skipped
     const handleFirstOrAnyGesture = () => {
-      if (showExitAppToastRef.current) {
-        disarmExitPrompt();
-      }
       ensureHistoryGuard();
     };
 
@@ -4593,10 +4585,11 @@ export default function App() {
 
       const s = historyStateRef.current;
 
-      // If user is already at root and taps Back a 2nd time while exit toast is active, allow WebView/browser to exit cleanly
+      // If exit confirmation dialog is already open, pressing Back closes it cleanly
       if (showExitAppToastRef.current) {
         disarmExitPrompt();
-        return false;
+        ensureHistoryGuard();
+        return true;
       }
 
       // 0. Give child components' local modals/sheets first chance to close
@@ -4919,38 +4912,24 @@ export default function App() {
         return true;
       }
 
-      // 3. Filters and real previous-page navigation ("الرجوع للصفحة السابقة")
+      // 3. Always jump directly to the Home page ("rooms") from any other main tab
+      if (s.currentPage !== 'rooms') {
+        pageHistoryRef.current = [];
+        isHandlingPageBackRef.current = true;
+        navigateToMainTab('rooms');
+        ensureHistoryGuard();
+        return true;
+      }
       if (s.roomFilter === 'followed') {
         setRoomFilter('all');
         ensureHistoryGuard();
         return true;
       }
-      if (pageHistoryRef.current.length > 0) {
-        const prevPage = pageHistoryRef.current.pop()!;
-        if (prevPage !== s.currentPage) {
-          isHandlingPageBackRef.current = true;
-          setCurrentPage(prevPage);
-          ensureHistoryGuard();
-          return true;
-        }
-      }
-      if (s.currentPage !== 'rooms') {
-        isHandlingPageBackRef.current = true;
-        setCurrentPage('rooms');
-        ensureHistoryGuard();
-        return true;
-      }
 
-      // 4. At root screen: require double Back tap within 2.2s to exit APK so single Back never closes app unexpectedly
+      // 4. At Home root screen: show confirmation dialog before exiting app
       showExitAppToastRef.current = true;
       setShowExitAppToast(true);
-      if (exitPromptTimerRef.current) clearTimeout(exitPromptTimerRef.current);
-      exitPromptTimerRef.current = setTimeout(() => {
-        showExitAppToastRef.current = false;
-        setShowExitAppToast(false);
-        exitPromptTimerRef.current = null;
-        ensureHistoryGuard();
-      }, 2200);
+      ensureHistoryGuard();
       return true;
     };
 
@@ -6228,15 +6207,22 @@ export default function App() {
 
     registerSessionRehydrator(rehydrateSession);
 
-    // Watch Firebase auth state in case auth finishes initializing slightly after mount
-    unsubFb = subscribeFirebaseAuth((fbUser) => {
-      if (cancelled || !fbUser || !fbUser.emailVerified) return;
-      if (getAuthToken() || isExplicitlyLoggedOut()) return;
-      void recoverViaFirebaseOnce();
-    });
+    let fbWatchTimer: number | null = null;
+    const attachFirebaseAuthWatcher = () => {
+      if (cancelled || unsubFb) return;
+      unsubFb = subscribeFirebaseAuth((fbUser) => {
+        if (cancelled || !fbUser || !fbUser.emailVerified) return;
+        if (getAuthToken() || isExplicitlyLoggedOut()) return;
+        void recoverViaFirebaseOnce();
+      });
+    };
 
+    // Defer external Firebase ESM module load when user already has local session so cold start stays instant
     if (!getAuthToken() && !isExplicitlyLoggedOut()) {
       void ensureSessionRecovered();
+      fbWatchTimer = window.setTimeout(attachFirebaseAuthWatcher, 1800);
+    } else if (!isExplicitlyLoggedOut()) {
+      fbWatchTimer = window.setTimeout(attachFirebaseAuthWatcher, 3600);
     }
 
     const handleResumeOrOnline = () => {
@@ -6256,6 +6242,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      if (fbWatchTimer !== null) window.clearTimeout(fbWatchTimer);
       registerSessionRehydrator(null);
       document.removeEventListener('visibilitychange', handleResumeOrOnline);
       window.removeEventListener('online', handleOnline);
@@ -6923,9 +6910,18 @@ export default function App() {
           cloudHydratedRef.current = true;
         }
 
-        // Auto clean database once in background if there's bloated base64 image data
-        if (data.unchanged !== true) {
-          checkAndCleanDatabase(data);
+        // Auto clean database once during true idle if there's bloated base64 image data
+        if (data.unchanged !== true && !hasInitialDbCleanedRef.current) {
+          const ric = (window as any).requestIdleCallback;
+          if (typeof ric === 'function') {
+            ric(() => {
+              if (active) checkAndCleanDatabase(data);
+            }, { timeout: 4500 });
+          } else {
+            window.setTimeout(() => {
+              if (active) checkAndCleanDatabase(data);
+            }, 3500);
+          }
         }
 
         isUpdatingFromSync.current = true;
@@ -6955,9 +6951,11 @@ export default function App() {
         // 1. Sync rooms list (wait for initial cloud hydration so an empty rebooting server never wipes Firestore rooms)
         if (data.rooms && Array.isArray(data.rooms)) {
           if (cloudHydratedRef.current || data.rooms.length > 0) {
-            setRooms(prev => {
-              if (isSameRoomsList(prev, data.rooms)) return prev;
-              return data.rooms;
+            startTransition(() => {
+              setRooms(prev => {
+                if (isSameRoomsList(prev, data.rooms)) return prev;
+                return data.rooms;
+              });
             });
           }
           if (liveActiveRoom) {
@@ -7123,47 +7121,49 @@ export default function App() {
             return cur;
           };
 
-          setRegisteredUsers(prev => {
-            const activeUserIdStr = userRef.current?.id ? String(userRef.current.id) : '';
-            const cleanServerUsers = data.registeredUsers.filter((srvEntry: any) => !isPurgedLegacyAccount(srvEntry));
-            const merged = cleanServerUsers.map((srvEntry: any) => {
-              if (!srvEntry?.user?.id) return srvEntry;
-              const idStr = String(srvEntry.user.id);
-              const prevEntry = prev.find((p: any) => !isPurgedLegacyAccount(p) && String(p.user.id) === idStr);
-              if (!prevEntry) return srvEntry;
-              const prevTs = Number((prevEntry as any).updatedAt || prevEntry.user?.updatedAt || 0);
-              const srvTs = Number(srvEntry.updatedAt || srvEntry.user?.updatedAt || 0);
-              const activeUserModifiedDuringFetch =
-                idStr === activeUserIdStr &&
-                (lastLocalCoinsUpdateRef.current >= requestStartedAt || pendingServerOpsCountRef.current > 0);
-              if (activeUserModifiedDuringFetch || prevTs > srvTs) {
-                return prevEntry;
+          startTransition(() => {
+            setRegisteredUsers(prev => {
+              const activeUserIdStr = userRef.current?.id ? String(userRef.current.id) : '';
+              const cleanServerUsers = data.registeredUsers.filter((srvEntry: any) => !isPurgedLegacyAccount(srvEntry));
+              const merged = cleanServerUsers.map((srvEntry: any) => {
+                if (!srvEntry?.user?.id) return srvEntry;
+                const idStr = String(srvEntry.user.id);
+                const prevEntry = prev.find((p: any) => !isPurgedLegacyAccount(p) && String(p.user.id) === idStr);
+                if (!prevEntry) return srvEntry;
+                const prevTs = Number((prevEntry as any).updatedAt || prevEntry.user?.updatedAt || 0);
+                const srvTs = Number(srvEntry.updatedAt || srvEntry.user?.updatedAt || 0);
+                const activeUserModifiedDuringFetch =
+                  idStr === activeUserIdStr &&
+                  (lastLocalCoinsUpdateRef.current >= requestStartedAt || pendingServerOpsCountRef.current > 0);
+                if (activeUserModifiedDuringFetch || prevTs > srvTs) {
+                  return prevEntry;
+                }
+                return srvEntry;
+              });
+              // Only keep very recent unsynced local entry for the active user if it was NOT migrated or deleted
+              const nowMs = Date.now();
+              for (const p of prev) {
+                if (isPurgedLegacyAccount(p) || !p?.user?.id) continue;
+                const pIdStr = String(p.user.id);
+                if (migratedMap[pIdStr]) continue;
+                const pTs = Number((p as any).updatedAt || p.user?.updatedAt || 0);
+                const isFreshLocalActive = pIdStr === activeUserIdStr && nowMs - pTs < 15000;
+                if (!isFreshLocalActive) continue;
+                const pEmail = String(p?.email || p?.user?.email || '').trim().toLowerCase();
+                const hasIdMatch = merged.some((m: any) => m?.user && String(m.user.id) === pIdStr);
+                const hasEmailMatch =
+                  pEmail &&
+                  (pEmail === 'owner@arabvoice.com' || !pEmail.endsWith('@arabvoice.com')) &&
+                  merged.some((m: any) => String(m?.email || m?.user?.email || '').trim().toLowerCase() === pEmail);
+                if (!hasIdMatch && !hasEmailMatch) {
+                  merged.push(p);
+                }
               }
-              return srvEntry;
+              if (isSameUsersList(prev, merged)) return prev;
+              registeredUsersRef.current = merged;
+              schedulePersistRegisteredUsers(merged);
+              return merged;
             });
-            // Only keep very recent unsynced local entry for the active user if it was NOT migrated or deleted
-            const nowMs = Date.now();
-            for (const p of prev) {
-              if (isPurgedLegacyAccount(p) || !p?.user?.id) continue;
-              const pIdStr = String(p.user.id);
-              if (migratedMap[pIdStr]) continue;
-              const pTs = Number((p as any).updatedAt || p.user?.updatedAt || 0);
-              const isFreshLocalActive = pIdStr === activeUserIdStr && nowMs - pTs < 15000;
-              if (!isFreshLocalActive) continue;
-              const pEmail = String(p?.email || p?.user?.email || '').trim().toLowerCase();
-              const hasIdMatch = merged.some((m: any) => m?.user && String(m.user.id) === pIdStr);
-              const hasEmailMatch =
-                pEmail &&
-                (pEmail === 'owner@arabvoice.com' || !pEmail.endsWith('@arabvoice.com')) &&
-                merged.some((m: any) => String(m?.email || m?.user?.email || '').trim().toLowerCase() === pEmail);
-              if (!hasIdMatch && !hasEmailMatch) {
-                merged.push(p);
-              }
-            }
-            if (isSameUsersList(prev, merged)) return prev;
-            registeredUsersRef.current = merged;
-            schedulePersistRegisteredUsers(merged);
-            return merged;
           });
 
           // Keep current user's account ID/profile (if migrated or edited from owner panel) & agency stock in sync
@@ -7563,7 +7563,7 @@ export default function App() {
   }, [activeRoom?.id, isLudoModalOpen, activeGroupGame?.kind, activeGroupGame?.status]);
 
   // Keep screen awake (Wake Lock / Android FLAG_KEEP_SCREEN_ON) & run Android foreground service inside room
-  useRoomKeepAwake(Boolean(activeRoom), activeRoom?.name);
+  useRoomKeepAwake(Boolean(activeRoom), activeRoom?.name, activeRoom?.id, user?.id);
 
   useEffect(() => {
     if (activeRoom) {
@@ -9081,6 +9081,8 @@ export default function App() {
     micAcquireSeqRef.current += 1;
     isStartingListening.current = false;
 
+    syncNativeVoiceMicActive(false);
+    roomAudioSfuRef.current?.setCommunicationBoost(false);
     roomAudioSfuRef.current?.stopPublishing();
     void cloudflareAudioRef.current?.unpublish();
 
@@ -9124,12 +9126,16 @@ export default function App() {
           if (activeRoomRef.current && currentSeatRef.current !== null && isMicOnRef.current && !micBlockedUntilUserTapRef.current) {
             void startListening();
           } else {
+            syncNativeVoiceMicActive(false);
+            roomAudioSfuRef.current?.setCommunicationBoost(false);
             roomAudioSfuRef.current?.stopPublishing();
           }
         };
         console.log(`[WebRTC] Active mic track: ${track.label} (State: ${track.readyState}, Enabled: ${track.enabled})`);
       });
 
+      syncNativeVoiceMicActive(true);
+      roomAudioSfuRef.current?.setCommunicationBoost(isNativeAndroidWebView());
       await syncLocalTrackToPeers();
     } catch (err: any) {
       if (seq === micAcquireSeqRef.current) {
@@ -9200,6 +9206,8 @@ export default function App() {
     if (!isMicOn) {
       isSpeakingRef.current = false;
       setIsSpeaking(false);
+      syncNativeVoiceMicActive(false);
+      roomAudioSfuRef.current?.setCommunicationBoost(false);
       if (hasLiveTrack && activeTrack) {
         activeTrack.enabled = false;
         roomAudioSfuRef.current?.setCaptureMuted(true);
@@ -9215,6 +9223,8 @@ export default function App() {
 
     if (hasLiveTrack && activeTrack) {
       activeTrack.enabled = true;
+      syncNativeVoiceMicActive(true);
+      roomAudioSfuRef.current?.setCommunicationBoost(isNativeAndroidWebView());
       roomAudioSfuRef.current?.setCaptureMuted(false);
       void syncLocalTrackToPeers();
       return;
@@ -12311,9 +12321,9 @@ export default function App() {
   const handleOpenNotifications = useCallback(() => setShowNotificationsModal(true), []);
   const handleOpenReferral = useCallback(() => setShowReferralModal(true), []);
   const handleOpenSearch = useCallback(() => setShowGlobalSearch(true), []);
-  const handleOpenMessagesTab = useCallback(() => setCurrentPage('chat'), []);
-  const handleOpenProfileTab = useCallback(() => setCurrentPage('profile'), []);
-  const handleOpenRoomsTab = useCallback(() => setCurrentPage('rooms'), []);
+  const handleOpenMessagesTab = useCallback(() => navigateToMainTab('chat'), [navigateToMainTab]);
+  const handleOpenProfileTab = useCallback(() => navigateToMainTab('profile'), [navigateToMainTab]);
+  const handleOpenRoomsTab = useCallback(() => navigateToMainTab('rooms'), [navigateToMainTab]);
   const handleOpenMySpace = useCallback(() => setRoomFilter('followed'), []);
   const handleOpenGame = useCallback((gameId: string) => {
     if (gameId === 'sky_throne') setSelectedGame({ id: 'sky_throne', name: 'عرش السماء ⚡' });
@@ -12329,8 +12339,8 @@ export default function App() {
   const handleOpenCreateRoom = useCallback(() => setShowCreateRoom(true), []);
   const handleOpenChatWithUser = useCallback((userId: number) => {
     openPrivateChatRef.current(userId);
-    setCurrentPage('chat');
-  }, []);
+    navigateToMainTab('chat');
+  }, [navigateToMainTab]);
   const handleOpenDailyTasks = useCallback(() => setShowDailyTasksModal(true), []);
   const handleCloseDailyTasks = useCallback(() => setShowDailyTasksModal(false), []);
   const handleWeeklyCheckInClaimed = useCallback((updatedUser: User, nextStatus: WeeklyCheckInStatusPayload) => {
@@ -12566,7 +12576,7 @@ export default function App() {
         }
       }
       if (notif.kind === 'moment') {
-        setCurrentPage('moments');
+        navigateToMainTab('moments');
         return;
       }
       if (notif.actorId) {
@@ -12649,26 +12659,28 @@ export default function App() {
           }}
           className="absolute inset-0 flex flex-col overflow-hidden bg-[#F7F6FB] tab-pane-layer"
         >
-          <Suspense fallback={null}>
-            <MomentsScreen
-              banners={banners}
-              isTabActive={momentsActive}
-              userOwnedRoom={userOwnedRoom}
-              onSelectRoom={handleSelectHomeRoom}
-              onOpenCreateRoom={handleOpenCreateRoom}
-              currentUser={user}
-              moments={moments}
-              followedUserIds={followedUserIds}
-              rooms={mergedHomeRooms}
-              unreadNotificationsCount={unreadNotificationsCount}
-              onOpenNotifications={handleOpenNotifications}
-              onMomentsChanged={setMoments}
-              onOpenUserProfile={handleOpenUserProfileById}
-              onEnterRoom={handleSelectHomeRoom}
-              onToast={dispatchAppToast}
-              compressImageFn={compressImageFile}
-            />
-          </Suspense>
+          {(visitedTabs.moments || momentsActive) && (
+            <Suspense fallback={<div className="w-full h-full bg-[#F7F6FB]" />}>
+              <MomentsScreen
+                banners={banners}
+                isTabActive={momentsActive}
+                userOwnedRoom={userOwnedRoom}
+                onSelectRoom={handleSelectHomeRoom}
+                onOpenCreateRoom={handleOpenCreateRoom}
+                currentUser={user}
+                moments={moments}
+                followedUserIds={followedUserIds}
+                rooms={mergedHomeRooms}
+                unreadNotificationsCount={unreadNotificationsCount}
+                onOpenNotifications={handleOpenNotifications}
+                onMomentsChanged={setMoments}
+                onOpenUserProfile={handleOpenUserProfileById}
+                onEnterRoom={handleSelectHomeRoom}
+                onToast={dispatchAppToast}
+                compressImageFn={compressImageFile}
+              />
+            </Suspense>
+          )}
         </div>
 
         {/* Tab 2: الرسالة */}
@@ -12680,18 +12692,20 @@ export default function App() {
           }}
           className="absolute inset-0 flex flex-col overflow-hidden bg-[#F7F6FB] tab-pane-layer"
         >
-          <Suspense fallback={null}>
-            <MessagesScreen
-              privateChats={privateChats}
-              onSelectChat={handleSelectPrivateChat}
-              onOpenCustomerSupport={handleOpenCustomerSupport}
-              onOpenExplore={handleOpenRoomsTab}
-              currentUser={user}
-              isTabActive={chatActive}
-              unreadNotificationsCount={unreadNotificationsCount}
-              onOpenNotifications={handleOpenNotifications}
-            />
-          </Suspense>
+          {(visitedTabs.chat || chatActive) && (
+            <Suspense fallback={<div className="w-full h-full bg-[#F7F6FB]" />}>
+              <MessagesScreen
+                privateChats={privateChats}
+                onSelectChat={handleSelectPrivateChat}
+                onOpenCustomerSupport={handleOpenCustomerSupport}
+                onOpenExplore={handleOpenRoomsTab}
+                currentUser={user}
+                isTabActive={chatActive}
+                unreadNotificationsCount={unreadNotificationsCount}
+                onOpenNotifications={handleOpenNotifications}
+              />
+            </Suspense>
+          )}
         </div>
 
         {/* Tab 3: أنا */}
@@ -12703,37 +12717,39 @@ export default function App() {
           }}
           className="absolute inset-0 flex flex-col overflow-hidden bg-[#F7F6FB] tab-pane-layer"
         >
-          <Suspense fallback={null}>
-            <ProfileScreen
-              user={user}
-              onEditProfile={handleEditOwnProfile}
-              onOpenFullProfile={handleOpenOwnFullProfile}
-              onOpenOwnerPanel={handleOpenOwnerPanel}
-              onOpenRechargeAgency={handleOpenRechargeAgency}
-              onOpenFamily={handleOpenFamily}
-              onOpenMyRoom={handleOpenMyRoom}
-              onOpenWallet={handleOpenWallet}
-              onOpenStore={handleOpenStore}
-              onOpenRelationship={handleOpenRelationship}
-              relationshipSummary={profileRelationshipSummary}
-              pendingRelationshipCount={pendingRelationshipCount}
-              onOpenVip={handleOpenVip}
-              onLogout={handleLogoutStable}
-              userOwnedRoom={userOwnedRoom}
-              isTabActive={profileActive}
-              voiceMinutes={user.voiceMinutesTotal || 0}
-              registeredUsers={registeredUsers}
-              followedUserIds={followedUserIds}
-              onOpenUserProfile={handleOpenUserProfile}
-              onToggleFollowUser={handleToggleFollowStable}
-              onOpenChatWithUser={handleOpenChatWithUser}
-              onOpenReferral={handleOpenReferral}
-              onToggleBlockUser={handleToggleBlockUserStable}
-              onToggleInvisibleMode={handleToggleInvisibleModeStable}
-              disableGiftEffects={disableGiftEffects}
-              onToggleGiftEffects={toggleDisableGiftEffects}
-            />
-          </Suspense>
+          {(visitedTabs.profile || profileActive) && (
+            <Suspense fallback={<div className="w-full h-full bg-[#F7F6FB]" />}>
+              <ProfileScreen
+                user={user}
+                onEditProfile={handleEditOwnProfile}
+                onOpenFullProfile={handleOpenOwnFullProfile}
+                onOpenOwnerPanel={handleOpenOwnerPanel}
+                onOpenRechargeAgency={handleOpenRechargeAgency}
+                onOpenFamily={handleOpenFamily}
+                onOpenMyRoom={handleOpenMyRoom}
+                onOpenWallet={handleOpenWallet}
+                onOpenStore={handleOpenStore}
+                onOpenRelationship={handleOpenRelationship}
+                relationshipSummary={profileRelationshipSummary}
+                pendingRelationshipCount={pendingRelationshipCount}
+                onOpenVip={handleOpenVip}
+                onLogout={handleLogoutStable}
+                userOwnedRoom={userOwnedRoom}
+                isTabActive={profileActive}
+                voiceMinutes={user.voiceMinutesTotal || 0}
+                registeredUsers={registeredUsers}
+                followedUserIds={followedUserIds}
+                onOpenUserProfile={handleOpenUserProfile}
+                onToggleFollowUser={handleToggleFollowStable}
+                onOpenChatWithUser={handleOpenChatWithUser}
+                onOpenReferral={handleOpenReferral}
+                onToggleBlockUser={handleToggleBlockUserStable}
+                onToggleInvisibleMode={handleToggleInvisibleModeStable}
+                disableGiftEffects={disableGiftEffects}
+                onToggleGiftEffects={toggleDisableGiftEffects}
+              />
+            </Suspense>
+          )}
         </div>
       </div>
     );
@@ -12809,47 +12825,49 @@ export default function App() {
 
   if (!isLoggedIn) {
     return (
-      <LoginScreen
-        authMode={authMode}
-        setAuthMode={(mode) => {
-          setAuthMode(mode);
-          setAuthError('');
-          setEmailOtpSuccessMessage('');
-          setEmailOtpCode('');
-        }}
-        loginMethod={loginMethod}
-        setLoginMethod={(method) => {
-          setLoginMethod(method);
-          setAuthError('');
-          setEmailOtpSuccessMessage('');
-          setEmailOtpCode('');
-        }}
-        authEmail={authEmail}
-        setAuthEmail={(val) => {
-          setAuthEmail(val);
-          if (otpSentEmail && val.trim().toLowerCase() !== otpSentEmail) {
+      <Suspense fallback={<div className="fixed inset-0 bg-[#1B1034]" />}>
+        <LoginScreen
+          authMode={authMode}
+          setAuthMode={(mode) => {
+            setAuthMode(mode);
+            setAuthError('');
             setEmailOtpSuccessMessage('');
-          }
-        }}
-        authPassword={authPassword}
-        setAuthPassword={setAuthPassword}
-        emailOtpCode={emailOtpCode}
-        setEmailOtpCode={setEmailOtpCode}
-        otpSentEmail={otpSentEmail}
-        otpSentPurpose={otpSentPurpose}
-        otpCooldown={otpCooldown}
-        isSendingOtp={isSendingOtp}
-        isSubmittingAuth={isSubmittingAuth}
-        emailOtpSuccessMessage={emailOtpSuccessMessage}
-        onSendOtp={handleSendEmailOtp}
-        authError={authError}
-        setAuthError={setAuthError}
-        showPassword={showPassword}
-        setShowPassword={setShowPassword}
-        onSubmitAuth={handleAuth}
-        onGoogleLogin={handleGoogleLogin}
-        isGoogleLoading={isGoogleAuthLoading}
-      />
+            setEmailOtpCode('');
+          }}
+          loginMethod={loginMethod}
+          setLoginMethod={(method) => {
+            setLoginMethod(method);
+            setAuthError('');
+            setEmailOtpSuccessMessage('');
+            setEmailOtpCode('');
+          }}
+          authEmail={authEmail}
+          setAuthEmail={(val) => {
+            setAuthEmail(val);
+            if (otpSentEmail && val.trim().toLowerCase() !== otpSentEmail) {
+              setEmailOtpSuccessMessage('');
+            }
+          }}
+          authPassword={authPassword}
+          setAuthPassword={setAuthPassword}
+          emailOtpCode={emailOtpCode}
+          setEmailOtpCode={setEmailOtpCode}
+          otpSentEmail={otpSentEmail}
+          otpSentPurpose={otpSentPurpose}
+          otpCooldown={otpCooldown}
+          isSendingOtp={isSendingOtp}
+          isSubmittingAuth={isSubmittingAuth}
+          emailOtpSuccessMessage={emailOtpSuccessMessage}
+          onSendOtp={handleSendEmailOtp}
+          authError={authError}
+          setAuthError={setAuthError}
+          showPassword={showPassword}
+          setShowPassword={setShowPassword}
+          onSubmitAuth={handleAuth}
+          onGoogleLogin={handleGoogleLogin}
+          isGoogleLoading={isGoogleAuthLoading}
+        />
+      </Suspense>
     );
   }
 
@@ -13188,8 +13206,8 @@ export default function App() {
 
       {/* Main Content */}
       <main
-        data-covered={selectedGame || (activeRoom && !isRoomMinimized) ? 'true' : undefined}
-        className={`flex-1 min-h-0 overflow-hidden relative flex flex-col bg-[#F7F6FB] ${selectedGame || (activeRoom && !isRoomMinimized) ? 'game-bg-paused' : ''}`}
+        data-covered={showWelcomePoster || selectedGame || isLudoModalOpen || (activeRoom && !isRoomMinimized) ? 'true' : undefined}
+        className={`flex-1 min-h-0 overflow-hidden relative flex flex-col bg-[#F7F6FB] ${showWelcomePoster || selectedGame || isLudoModalOpen || (activeRoom && !isRoomMinimized) ? 'game-bg-paused' : ''}`}
       >
         {renderMainTabs()}
       </main>
@@ -13202,7 +13220,7 @@ export default function App() {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 12 }}
             transition={{ duration: 0.16, ease: 'easeOut' }}
-            className={`fixed inset-0 z-50 flex flex-col overflow-hidden gpu-layer bg-black ${selectedGame ? 'game-bg-paused' : ''}`}
+            className={`fixed inset-0 z-50 flex flex-col overflow-hidden gpu-layer bg-black ${selectedGame || isLudoModalOpen ? 'game-bg-paused' : ''}`}
           >
              {/* Full-Screen Custom Wallpaper Background */}
              {(() => {
@@ -13868,7 +13886,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => {
-            setCurrentPage('rooms');
+            navigateToMainTab('rooms');
             setRoomFilter('all');
           }}
           className={`relative flex-1 min-w-0 min-h-[48px] h-full rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors duration-200 group px-1 py-1 overflow-hidden ${
@@ -13895,7 +13913,7 @@ export default function App() {
         {/* Tab 2: اللحظات */}
         <button
           type="button"
-          onClick={() => setCurrentPage('moments')}
+          onClick={() => navigateToMainTab('moments')}
           className={`relative flex-1 min-w-0 min-h-[48px] h-full rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors duration-200 group px-1 py-1 overflow-hidden ${
             currentPage === 'moments'
               ? 'bg-gradient-to-b from-[#FFFDF7] via-[#F9F4FF] to-[#EAE0FF] border border-[#FDE047] border-b-[3px] border-b-[#B45309] shadow-[0_3px_10px_rgba(217,119,6,0.16),inset_0_1.5px_0_#FFFFFF]'
@@ -13920,7 +13938,7 @@ export default function App() {
         {/* Tab 3: الرسالة */}
         <button
           type="button"
-          onClick={() => setCurrentPage('chat')}
+          onClick={() => navigateToMainTab('chat')}
           className={`relative flex-1 min-w-0 min-h-[48px] h-full rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors duration-200 group px-1 py-1 overflow-hidden ${
             currentPage === 'chat'
               ? 'bg-gradient-to-b from-[#FFFDF7] via-[#F9F4FF] to-[#EAE0FF] border border-[#FDE047] border-b-[3px] border-b-[#B45309] shadow-[0_3px_10px_rgba(217,119,6,0.16),inset_0_1.5px_0_#FFFFFF]'
@@ -13952,7 +13970,7 @@ export default function App() {
         {/* Tab 4: أنا */}
         <button
           type="button"
-          onClick={() => setCurrentPage('profile')}
+          onClick={() => navigateToMainTab('profile')}
           className={`relative flex-1 min-w-0 min-h-[48px] h-full rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors duration-200 group px-1 py-1 overflow-hidden ${
             currentPage === 'profile'
               ? 'bg-gradient-to-b from-[#FFFDF7] via-[#F9F4FF] to-[#EAE0FF] border border-[#FDE047] border-b-[3px] border-b-[#B45309] shadow-[0_3px_10px_rgba(217,119,6,0.16),inset_0_1.5px_0_#FFFFFF]'
@@ -14641,21 +14659,23 @@ export default function App() {
 
       {/* Real-Time Luxury Gift Bottom Sheet (Matching Screenshot Exactly) */}
       {lazyGiftSheetMounted && (
-        <GiftSheet
-          isOpen={showGifts}
-          onClose={() => setShowGifts(false)}
-          currentUser={user}
-          activeRoom={activeRoom}
-          seatOccupants={mockSeatUsers}
-          roomParticipants={displayedRoomParticipants}
-          initialTargetUser={preselectedGiftTarget}
-          onSendGift={handleSendGiftItem}
-          onOpenRecharge={() => {
-            setShowGifts(false);
-            setShowWalletPage(true);
-          }}
-          isPerformanceMode={isLowPerformanceMode}
-        />
+        <Suspense fallback={null}>
+          <GiftSheet
+            isOpen={showGifts}
+            onClose={() => setShowGifts(false)}
+            currentUser={user}
+            activeRoom={activeRoom}
+            seatOccupants={mockSeatUsers}
+            roomParticipants={displayedRoomParticipants}
+            initialTargetUser={preselectedGiftTarget}
+            onSendGift={handleSendGiftItem}
+            onOpenRecharge={() => {
+              setShowGifts(false);
+              setShowWalletPage(true);
+            }}
+            isPerformanceMode={isLowPerformanceMode}
+          />
+        </Suspense>
       )}
 
       {/* CP Strong-Gift Support Strip at Top of Voice Room (exact SVGA match to CP page) */}
@@ -18326,7 +18346,7 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setShowCustomerSupport(false);
-                      setCurrentPage('chat');
+                      navigateToMainTab('chat');
                     }}
                     className="bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-[10px] font-black px-3 py-1.5 rounded-xl active:scale-95 transition-all shadow-xs cursor-pointer"
                   >
@@ -18854,17 +18874,68 @@ export default function App() {
 
       <AppToastContainer />
 
-      {/* Double-Back to Exit Toast */}
+      {/* Exit App Confirmation Modal */}
       <AnimatePresence>
         {showExitAppToast && (
           <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 16 }}
-            className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[3000] pointer-events-none px-4 py-2.5 rounded-full bg-black/88 text-white text-xs font-bold shadow-2xl border border-white/15 whitespace-nowrap"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            onClick={() => {
+              disarmExitPrompt();
+              ensureHistoryGuard();
+            }}
+            className="fixed inset-0 z-[3000] bg-black/60 flex items-center justify-center p-5"
             dir={appDir}
           >
-            اضغط زر الرجوع مرة أخرى للخروج من التطبيق
+            <motion.div
+              initial={{ opacity: 0, scale: 0.92, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 6 }}
+              transition={{ duration: 0.18, ease: 'easeOut' }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[300px] rounded-2xl bg-[#1A1330] border border-[#8B5CF6]/35 shadow-2xl p-5 text-center"
+            >
+              <h3 className="text-base font-black text-white mb-1.5">
+                تأكيد الخروج
+              </h3>
+              <p className="text-xs font-semibold text-white/75 leading-relaxed mb-5">
+                هل أنت متأكد من الخروج من التطبيق؟
+              </p>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    disarmExitPrompt();
+                    ensureHistoryGuard();
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 active:scale-[0.98] text-white text-xs font-bold border border-white/10 transition-colors cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    disarmExitPrompt();
+                    const bridge = (window as any).LionNativeRoom;
+                    if (bridge && typeof bridge.exitApp === 'function') {
+                      bridge.exitApp();
+                      return;
+                    }
+                    try {
+                      window.history.go(-2);
+                    } catch {}
+                    try {
+                      window.close();
+                    } catch {}
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-[0.98] text-white text-xs font-black shadow-md transition-colors cursor-pointer"
+                >
+                  خروج
+                </button>
+              </div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

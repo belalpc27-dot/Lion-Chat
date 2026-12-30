@@ -109,6 +109,7 @@ if (!manifest.includes('RoomVoiceForegroundService')) {
             android:name=".RoomVoiceForegroundService"
             android:enabled="true"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="microphone" />
     </application>`
   );
@@ -189,6 +190,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -199,6 +201,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Size;
@@ -255,8 +258,28 @@ public class MainActivity extends BridgeActivity {
     private boolean roomKeepScreenOn = false;
     private boolean voiceRoomAudioActive = false;
     private boolean voiceRoomSpeakerPreferred = true;
+    private boolean voiceRoomMicActive = false;
+    private boolean didBoostInitialCallVol = false;
+    private long lastSpeakerPinMs = 0L;
     private AudioFocusRequest voiceAudioFocusRequest = null;
-    private final AudioManager.OnAudioFocusChangeListener voiceFocusChangeListener = focusChange -> {};
+    private AudioFocusRequest mediaAudioFocusRequest = null;
+    private final Handler voiceAudioHandler = new Handler(Looper.getMainLooper());
+    private AudioDeviceCallback voiceAudioDeviceCallback = null;
+    private Object voiceCommDeviceListener = null;
+    private final AudioManager.OnAudioFocusChangeListener voiceFocusChangeListener = focusChange -> {
+        if (focusChange == AudioManager.AUDIOFOCUS_GAIN && voiceRoomAudioActive) {
+            voiceAudioHandler.post(() -> {
+                if (voiceRoomAudioActive) {
+                    applyVoiceRoomAudioRouting(true, voiceRoomSpeakerPreferred);
+                }
+            });
+        }
+    };
+    private final Runnable reassertSpeakerRunnable = () -> {
+        if (voiceRoomAudioActive) {
+            enforceSpeakerRoutingOnUiThread();
+        }
+    };
     private PermissionRequest pendingWebAudioPermissionRequest = null;
     private int lastSafeTopPx = 0;
     private int lastSafeBottomPx = 0;
@@ -520,7 +543,24 @@ public class MainActivity extends BridgeActivity {
         public void setVoiceRoomAudioMode(final boolean active, final boolean speakerOn) {
             voiceRoomAudioActive = active;
             voiceRoomSpeakerPreferred = speakerOn;
+            if (!active) {
+                voiceRoomMicActive = false;
+                didBoostInitialCallVol = false;
+            }
             runOnUiThread(() -> applyVoiceRoomAudioRouting(active, speakerOn));
+        }
+
+        @JavascriptInterface
+        public void setVoiceRoomMicActive(final boolean micActive) {
+            voiceRoomMicActive = micActive;
+            runOnUiThread(() -> {
+                if (voiceRoomAudioActive) {
+                    applyVoiceRoomAudioRouting(true, voiceRoomSpeakerPreferred);
+                    if (micActive) {
+                        scheduleSpeakerReassertions();
+                    }
+                }
+            });
         }
 
         @JavascriptInterface
@@ -554,9 +594,22 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void setActiveRoomSession(final String roomId, final String userId, final String apiBaseUrl, final String authToken) {
+            RoomVoiceForegroundService.setActiveRoomSession(roomId, userId, apiBaseUrl, authToken);
+        }
+
+        @JavascriptInterface
+        public void clearActiveRoomSession() {
+            RoomVoiceForegroundService.clearActiveRoomSession();
+        }
+
+        @JavascriptInterface
         public void stopRoomService() {
             roomKeepScreenOn = false;
             voiceRoomAudioActive = false;
+            voiceRoomMicActive = false;
+            didBoostInitialCallVol = false;
+            RoomVoiceForegroundService.clearActiveRoomSession();
             runOnUiThread(() -> {
                 applyKeepScreenOnFlag(false);
                 applyVoiceRoomAudioRouting(false, false);
@@ -582,6 +635,11 @@ public class MainActivity extends BridgeActivity {
                 lastPushedBottomDp = -1;
                 pushSafeAreaInsetsToWebView(lastSafeTopPx, lastSafeBottomPx);
             });
+        }
+
+        @JavascriptInterface
+        public void exitApp() {
+            runOnUiThread(() -> finish());
         }
     }
 
@@ -1160,6 +1218,138 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private static final class CommDeviceHelper {
+        static Object register(final AudioManager am, final android.content.Context ctx, final Runnable onUnexpectedReset) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null;
+            AudioManager.OnCommunicationDeviceChangedListener listener = device -> {
+                if (device == null || device.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                    onUnexpectedReset.run();
+                }
+            };
+            am.addOnCommunicationDeviceChangedListener(ContextCompat.getMainExecutor(ctx), listener);
+            return listener;
+        }
+
+        static void unregister(final AudioManager am, final Object rawListener) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || rawListener == null) return;
+            if (rawListener instanceof AudioManager.OnCommunicationDeviceChangedListener) {
+                am.removeOnCommunicationDeviceChangedListener(
+                    (AudioManager.OnCommunicationDeviceChangedListener) rawListener
+                );
+            }
+        }
+    }
+
+    private void scheduleSpeakerReassertions() {
+        voiceAudioHandler.removeCallbacks(reassertSpeakerRunnable);
+        voiceAudioHandler.postDelayed(reassertSpeakerRunnable, 220L);
+        voiceAudioHandler.postDelayed(reassertSpeakerRunnable, 750L);
+    }
+
+    private void registerVoiceAudioMonitors(AudioManager am) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && voiceAudioDeviceCallback == null) {
+                voiceAudioDeviceCallback = new AudioDeviceCallback() {
+                    @Override
+                    public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                        if (voiceRoomAudioActive) {
+                            voiceAudioHandler.removeCallbacks(reassertSpeakerRunnable);
+                            voiceAudioHandler.postDelayed(reassertSpeakerRunnable, 120L);
+                        }
+                    }
+
+                    @Override
+                    public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                        if (voiceRoomAudioActive) {
+                            voiceAudioHandler.removeCallbacks(reassertSpeakerRunnable);
+                            voiceAudioHandler.postDelayed(reassertSpeakerRunnable, 120L);
+                        }
+                    }
+                };
+                am.registerAudioDeviceCallback(voiceAudioDeviceCallback, voiceAudioHandler);
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && voiceCommDeviceListener == null) {
+                voiceCommDeviceListener = CommDeviceHelper.register(am, this, () -> {
+                    if (voiceRoomAudioActive) {
+                        enforceSpeakerRoutingOnUiThread();
+                    }
+                });
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterVoiceAudioMonitors(AudioManager am) {
+        voiceAudioHandler.removeCallbacks(reassertSpeakerRunnable);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && voiceAudioDeviceCallback != null) {
+                am.unregisterAudioDeviceCallback(voiceAudioDeviceCallback);
+                voiceAudioDeviceCallback = null;
+            }
+        } catch (Exception ignored) {
+            voiceAudioDeviceCallback = null;
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && voiceCommDeviceListener != null) {
+                CommDeviceHelper.unregister(am, voiceCommDeviceListener);
+                voiceCommDeviceListener = null;
+            }
+        } catch (Exception ignored) {
+            voiceCommDeviceListener = null;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void pinBuiltInSpeaker(AudioManager am, boolean useSpeaker) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                if (useSpeaker) {
+                    List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                    AudioDeviceInfo speaker = null;
+                    for (AudioDeviceInfo d : devices) {
+                        if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            speaker = d;
+                            break;
+                        }
+                    }
+                    if (speaker != null) {
+                        AudioDeviceInfo current = am.getCommunicationDevice();
+                        if (current == null || current.getType() != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            am.setCommunicationDevice(speaker);
+                        }
+                    }
+                } else {
+                    am.clearCommunicationDevice();
+                }
+            } catch (Exception ignored) {}
+        }
+        try {
+            if (am.isSpeakerphoneOn() != useSpeaker) {
+                am.setSpeakerphoneOn(useSpeaker);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @SuppressWarnings("deprecation")
+    private void enforceSpeakerRoutingOnUiThread() {
+        if (!voiceRoomAudioActive) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - lastSpeakerPinMs < 180L) return;
+        lastSpeakerPinMs = now;
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am == null) return;
+            boolean external = isExternalHeadsetConnected(am);
+            boolean useSpeaker = voiceRoomSpeakerPreferred && !external;
+            boolean inCommMode = am.getMode() == AudioManager.MODE_IN_COMMUNICATION
+                || am.getMode() == AudioManager.MODE_IN_CALL;
+            if (voiceRoomMicActive || inCommMode) {
+                pinBuiltInSpeaker(am, useSpeaker);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     @SuppressWarnings("deprecation")
     private void applyVoiceRoomAudioRouting(boolean active, boolean preferSpeaker) {
         try {
@@ -1167,6 +1357,9 @@ public class MainActivity extends BridgeActivity {
             if (am == null) return;
 
             if (!active) {
+                voiceRoomMicActive = false;
+                didBoostInitialCallVol = false;
+                unregisterVoiceAudioMonitors(am);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     try { am.clearCommunicationDevice(); } catch (Exception ignored) {}
                 }
@@ -1178,9 +1371,53 @@ public class MainActivity extends BridgeActivity {
                         try { am.abandonAudioFocusRequest(voiceAudioFocusRequest); } catch (Exception ignored) {}
                         voiceAudioFocusRequest = null;
                     }
+                    if (mediaAudioFocusRequest != null) {
+                        try { am.abandonAudioFocusRequest(mediaAudioFocusRequest); } catch (Exception ignored) {}
+                        mediaAudioFocusRequest = null;
+                    }
                 } else {
                     try { am.abandonAudioFocus(voiceFocusChangeListener); } catch (Exception ignored) {}
                 }
+                return;
+            }
+
+            registerVoiceAudioMonitors(am);
+
+            if (!voiceRoomMicActive) {
+                // Pure listener mode: keep full-volume media loudspeaker routing without MediaTek VoIP HAL attenuation
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    if (mediaAudioFocusRequest == null) {
+                        AudioAttributes mediaAttrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build();
+                        mediaAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                            .setAudioAttributes(mediaAttrs)
+                            .setWillPauseWhenDucked(false)
+                            .setOnAudioFocusChangeListener(voiceFocusChangeListener)
+                            .build();
+                    }
+                    am.requestAudioFocus(mediaAudioFocusRequest);
+                } else {
+                    am.requestAudioFocus(
+                        voiceFocusChangeListener,
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.AUDIOFOCUS_GAIN
+                    );
+                }
+
+                try {
+                    am.setMode(AudioManager.MODE_NORMAL);
+                } catch (Exception ignored) {}
+                try {
+                    setVolumeControlStream(AudioManager.STREAM_MUSIC);
+                } catch (Exception ignored) {}
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try { am.clearCommunicationDevice(); } catch (Exception ignored) {}
+                }
+                try { am.setSpeakerphoneOn(false); } catch (Exception ignored) {}
+                scheduleSpeakerReassertions();
                 return;
             }
 
@@ -1210,36 +1447,21 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception ignored) {}
             try {
                 setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
-                int curCallVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
-                int maxCallVol = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
-                if (curCallVol <= 0 && maxCallVol > 0) {
-                    am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, Math.max(1, maxCallVol * 3 / 5), 0);
+                if (!didBoostInitialCallVol) {
+                    didBoostInitialCallVol = true;
+                    int curCallVol = am.getStreamVolume(AudioManager.STREAM_VOICE_CALL);
+                    int maxCallVol = am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL);
+                    if (maxCallVol > 0 && curCallVol <= Math.max(1, maxCallVol / 3)) {
+                        int safeTarget = Math.max(1, (int) Math.ceil(maxCallVol * 0.60));
+                        am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, safeTarget, 0);
+                    }
                 }
             } catch (Exception ignored) {}
 
             boolean useSpeaker = preferSpeaker && !isExternalHeadsetConnected(am);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    if (useSpeaker) {
-                        List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
-                        AudioDeviceInfo speaker = null;
-                        for (AudioDeviceInfo d : devices) {
-                            if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                                speaker = d;
-                                break;
-                            }
-                        }
-                        if (speaker != null) {
-                            am.setCommunicationDevice(speaker);
-                        }
-                    } else {
-                        am.clearCommunicationDevice();
-                    }
-                } catch (Exception ignored) {}
-            }
-            try {
-                am.setSpeakerphoneOn(useSpeaker);
-            } catch (Exception ignored) {}
+            lastSpeakerPinMs = SystemClock.uptimeMillis();
+            pinBuiltInSpeaker(am, useSpeaker);
+            scheduleSpeakerReassertions();
         } catch (Exception ignored) {
         }
     }
@@ -1364,6 +1586,12 @@ public class MainActivity extends BridgeActivity {
             webView.setVerticalScrollBarEnabled(false);
             webView.setHorizontalScrollBarEnabled(false);
             webView.setFadingEdgeLength(0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+                } catch (Exception ignored) {
+                }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 webView.setForceDarkAllowed(false);
             }
@@ -1542,6 +1770,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         try {
+            if (!isChangingConfigurations()) {
+                RoomVoiceForegroundService.dispatchLeaveAsync();
+            }
             stopAndReleaseNativePlayer(false);
             applyKeepScreenOnFlag(false);
             voiceRoomAudioActive = false;
@@ -1624,20 +1855,132 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 
 public class RoomVoiceForegroundService extends Service {
     public static final String EXTRA_ROOM_NAME = "room_name";
     private static final String CHANNEL_ID = "lion_chat_room_voice";
     private static final int NOTIFICATION_ID = 4101;
     private static final long MAX_WAKE_LOCK_MS = 3L * 60L * 60L * 1000L; // 3h safety cap
+    private static final Object SESSION_LOCK = new Object();
+    private static volatile String activeRoomId = null;
+    private static volatile String activeUserId = null;
+    private static volatile String activeApiBaseUrl = null;
+    private static volatile String activeAuthToken = null;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+
+    public static void setActiveRoomSession(String roomId, String userId, String apiBaseUrl, String authToken) {
+        synchronized (SESSION_LOCK) {
+            activeRoomId = roomId != null ? roomId.trim() : null;
+            activeUserId = userId != null ? userId.trim() : null;
+            activeApiBaseUrl = apiBaseUrl != null ? apiBaseUrl.trim().replaceAll("/+$", "") : null;
+            activeAuthToken = authToken != null && !authToken.trim().isEmpty() ? authToken.trim() : null;
+        }
+    }
+
+    public static void clearActiveRoomSession() {
+        synchronized (SESSION_LOCK) {
+            activeRoomId = null;
+            activeUserId = null;
+            activeApiBaseUrl = null;
+            activeAuthToken = null;
+        }
+    }
+
+    private static boolean isTrustedLeaveBaseUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return false;
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null) return false;
+            if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return false;
+            String lowerHost = host.toLowerCase();
+            return lowerHost.equals("lionchat00.ai.studio")
+                || lowerHost.endsWith(".ai.studio")
+                || lowerHost.endsWith(".run.app");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static Thread dispatchLeaveAsync() {
+        final String roomId;
+        final String userId;
+        final String apiBaseUrl;
+        final String authToken;
+        synchronized (SESSION_LOCK) {
+            roomId = activeRoomId;
+            userId = activeUserId;
+            apiBaseUrl = activeApiBaseUrl;
+            authToken = activeAuthToken;
+            // Clear immediately so onTaskRemoved + onDestroy never send duplicate leave requests
+            activeRoomId = null;
+            activeUserId = null;
+            activeApiBaseUrl = null;
+            activeAuthToken = null;
+        }
+        if (roomId == null || userId == null || roomId.isEmpty() || userId.isEmpty()) {
+            return null;
+        }
+        if (!roomId.matches("[A-Za-z0-9_-]+")) {
+            return null;
+        }
+        final String baseUrl = isTrustedLeaveBaseUrl(apiBaseUrl)
+            ? apiBaseUrl
+            : "https://lionchat00.ai.studio";
+
+        Thread worker = new Thread(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(baseUrl + "/api/rooms/" + roomId + "/leave");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setConnectTimeout(2500);
+                conn.setReadTimeout(2500);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                if (authToken != null && !authToken.isEmpty()) {
+                    conn.setRequestProperty("Authorization", "Bearer " + authToken);
+                }
+                JSONObject payload = new JSONObject();
+                try {
+                    payload.put("userId", Long.parseLong(userId));
+                } catch (Exception e) {
+                    payload.put("userId", userId);
+                }
+                byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
+                conn.setFixedLengthStreamingMode(body.length);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(body);
+                    os.flush();
+                }
+                conn.getResponseCode();
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }, "LionChat-LeaveOnSwipe");
+        worker.start();
+        return worker;
+    }
 
     @Override
     public void onCreate() {
@@ -1673,7 +2016,7 @@ public class RoomVoiceForegroundService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     private void ensureNotificationChannel() {
@@ -1763,6 +2106,23 @@ public class RoomVoiceForegroundService extends Service {
         } finally {
             wifiLock = null;
         }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        Thread worker = dispatchLeaveAsync();
+        releaseWifiLock();
+        releaseWakeLock();
+        stopForeground(true);
+        if (worker != null) {
+            try {
+                worker.join(1400);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override

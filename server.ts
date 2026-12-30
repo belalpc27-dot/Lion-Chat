@@ -622,23 +622,100 @@ async function startServer() {
   }
 
   const activePeers = new Map<WebSocket, PeerConnection & { isAlive?: boolean; missedPings?: number }>();
-  // O(1) per-room WebSocket index so audio & room events only iterate members of that room
+  // O(1) per-room and per-user WebSocket indexes
   const roomPeersMap = new Map<string, Set<WebSocket>>();
   const peerRoomIndexMap = new Map<WebSocket, string>();
-  // High-concurrency short-TTL caches (invalidated immediately on state mutations)
+  const userPeersMap = new Map<string, Set<WebSocket>>();
+  const peerUserIndexMap = new Map<WebSocket, string>();
+  // High-concurrency short-TTL caches (invalidated cleanly on state mutations)
   const roomAudioAclCache = new Map<string, { builtAt: number; seated: Set<string>; blocked: Set<string> }>();
   const roomActiveSpeakerCleanupAt = new Map<string, number>();
   const apiStateResponseCache = new Map<string, { json: string; hash: string; builtAt: number }>();
-  let registeredUsersIndexCache: { builtAt: number; map: Map<string, any> } | null = null;
+  let sharedStateVersion = 1;
+  let sharedPublicStateCache: {
+    version: number;
+    needsCloudHydrate: boolean;
+    builtAt: number;
+    publicRoomsJson: string;
+    publicUsersJson: string;
+    tailJsonFragment: string;
+    publicStateJson: string;
+    publicStateHash: string;
+    ownerIdsWithPasscode: Set<string>;
+  } | null = null;
+  let dedupedUsersCache: {
+    version: number;
+    len: number;
+    list: any[];
+    publicList: any[];
+    byIdMap: Map<string, { raw: any; pub: any; idx: number }>;
+  } | null = null;
+  let registeredUsersIndexCache: { builtAt: number; len: number; map: Map<string, any> } | null = null;
   let roomCountsCache: { builtAt: number; counts: Record<string, number> } | null = null;
   let roomCountsBroadcastTimer: ReturnType<typeof setTimeout> | null = null;
   const roomParticipantsPendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   function invalidateHotScalabilityCaches() {
+    sharedStateVersion += 1;
     apiStateResponseCache.clear();
-    roomAudioAclCache.clear();
+    sharedPublicStateCache = null;
+    dedupedUsersCache = null;
     registeredUsersIndexCache = null;
     roomCountsCache = null;
+  }
+
+  function invalidateRoomAudioAcl(roomId?: string | number | null) {
+    if (roomId === undefined || roomId === null || roomId === "") {
+      roomAudioAclCache.clear();
+      return;
+    }
+    roomAudioAclCache.delete(String(roomId).trim());
+  }
+
+  function setPeerUserIndex(ws: WebSocket, nextUserId?: string | number | null) {
+    const cleanNext = String(nextUserId || "").trim();
+    const prev = peerUserIndexMap.get(ws) || "";
+    if (prev === cleanNext) return;
+    if (prev) {
+      const oldSet = userPeersMap.get(prev);
+      if (oldSet) {
+        oldSet.delete(ws);
+        if (oldSet.size === 0) userPeersMap.delete(prev);
+      }
+    }
+    if (cleanNext && cleanNext !== "0") {
+      let nextSet = userPeersMap.get(cleanNext);
+      if (!nextSet) {
+        nextSet = new Set<WebSocket>();
+        userPeersMap.set(cleanNext, nextSet);
+      }
+      nextSet.add(ws);
+      peerUserIndexMap.set(ws, cleanNext);
+    } else {
+      peerUserIndexMap.delete(ws);
+    }
+  }
+
+  function removePeerFromUserIndex(ws: WebSocket) {
+    setPeerUserIndex(ws, "");
+  }
+
+  function sendToUserPeers(userId: string | number, payload: string) {
+    const uId = String(userId || "").trim();
+    if (!uId) return;
+    const sockets = userPeersMap.get(uId);
+    if (!sockets || sockets.size === 0) return;
+    for (const peerWs of sockets) {
+      if (peerWs.readyState === WebSocket.OPEN && peerWs.bufferedAmount < 512 * 1024) {
+        try { peerWs.send(payload); } catch {}
+      }
+    }
+  }
+
+  function buildLightRoomDetailForBroadcast(detail: any) {
+    if (!detail || typeof detail !== "object") return detail;
+    const { messages: _omitMessages, ...lightDetail } = detail;
+    return lightDetail;
   }
 
   function setPeerRoomIndex(ws: WebSocket, nextRoomId?: string | null) {
@@ -776,25 +853,28 @@ async function startServer() {
   }
 
   function formatLeaderboardMap(dayMap: Record<string, FruitGridDailyStat>): FruitGridDailyStat[] {
+    const regUserMap = getRegisteredUserByIdMap();
     return Object.values(dayMap)
       .filter((entry) => entry && entry.userId && entry.totalWin > 0)
       .map((entry) => {
-        const regEntry = registeredUsersStore.find(
-          (u: any) => u && u.user && String(u.user.id) === String(entry.userId)
-        );
+        const regUser = regUserMap.get(String(entry.userId));
         let peerAvatar: string | undefined;
         let peerName: string | undefined;
-        for (const [, p] of activePeers.entries()) {
-          if (String(p.userId) === String(entry.userId)) {
-            if (p.userAvatar) peerAvatar = p.userAvatar;
-            if (p.userName) peerName = p.userName;
-            break;
+        const userSockets = userPeersMap.get(String(entry.userId));
+        if (userSockets) {
+          for (const peerWs of userSockets) {
+            const p = activePeers.get(peerWs);
+            if (p) {
+              if (p.userAvatar) peerAvatar = p.userAvatar;
+              if (p.userName) peerName = p.userName;
+              break;
+            }
           }
         }
         return {
           ...entry,
-          userName: String(peerName || regEntry?.user?.name || entry.userName || 'لاعب').trim() || 'لاعب',
-          userAvatar: String(peerAvatar || regEntry?.user?.avatar || entry.userAvatar || '').trim() || undefined,
+          userName: String(peerName || regUser?.name || entry.userName || 'لاعب').trim() || 'لاعب',
+          userAvatar: String(peerAvatar || regUser?.avatar || entry.userAvatar || '').trim() || undefined,
         };
       })
       .sort((a, b) => {
@@ -841,23 +921,25 @@ async function startServer() {
       return existingList.find((b) => b.betId === betId) || null;
     }
 
-    const regEntry = registeredUsersStore.find(
-      (u: any) => u && u.user && String(u.user.id) === userId
-    );
+    const regUser = findRegisteredUserById(userId);
     let peerAvatar: string | undefined;
     let peerName: string | undefined;
-    for (const [, p] of activePeers.entries()) {
-      if (String(p.userId) === userId) {
-        if (p.userAvatar) peerAvatar = p.userAvatar;
-        if (p.userName) peerName = p.userName;
-        break;
+    const userSockets = userPeersMap.get(userId);
+    if (userSockets) {
+      for (const peerWs of userSockets) {
+        const p = activePeers.get(peerWs);
+        if (p) {
+          if (p.userAvatar) peerAvatar = p.userAvatar;
+          if (p.userName) peerName = p.userName;
+          break;
+        }
       }
     }
 
     const resolvedAvatar =
-      String(raw?.userAvatar || sender?.userAvatar || peerAvatar || regEntry?.user?.avatar || '').trim() || undefined;
+      String(raw?.userAvatar || sender?.userAvatar || peerAvatar || regUser?.avatar || '').trim() || undefined;
     const resolvedName =
-      String(raw?.userName || sender?.userName || peerName || regEntry?.user?.name || 'لاعب').trim() || 'لاعب';
+      String(raw?.userName || sender?.userName || peerName || regUser?.name || 'لاعب').trim() || 'لاعب';
 
     const record: GameRoundBetRecord = {
       betId,
@@ -1278,6 +1360,7 @@ async function startServer() {
     const seq = bumpRoomSeatSeq(detail);
     (detail as any).updatedAt = Date.now();
 
+    invalidateRoomAudioAcl(roomId);
     // Broadcast compact seat state immediately BEFORE scheduling disk persistence
     if (kickedTargetId) {
       broadcastRoomEvent(roomId, {
@@ -1292,7 +1375,7 @@ async function startServer() {
       userId: user ? user.id : (kickedTargetId || vacateUserId || null),
       seatNum: targetSeat
     });
-    broadcastRoomEvent(roomId, { type: "room-details-updated", roomId: String(roomId), seq, serverNow: Date.now(), detail });
+    broadcastRoomEvent(roomId, { type: "room-details-updated", roomId: String(roomId), seq, serverNow: Date.now(), detail: buildLightRoomDetailForBroadcast(detail) });
     broadcastRoomParticipants(roomId);
     broadcastRoomCountsToAll();
     scheduleLocalBackup(1200);
@@ -1335,6 +1418,7 @@ async function startServer() {
     if (changed) {
       bumpRoomSeatSeq(detail);
       (detail as any).updatedAt = Date.now();
+      invalidateRoomAudioAcl(rIdNum);
       scheduleLocalBackup(1200);
       void cloudflareSfu.revokeUserPublishInRoom(rIdNum, uIdStr);
     }
@@ -1386,7 +1470,7 @@ async function startServer() {
             roomId: otherRoomId,
             seq: Number(otherDetail.seatSeq) || 0,
             serverNow: Date.now(),
-            detail: otherDetail
+            detail: buildLightRoomDetailForBroadcast(otherDetail)
           });
         }
         broadcastRoomParticipants(otherRoomId);
@@ -1398,23 +1482,21 @@ async function startServer() {
       httpRoomPresence.set(rId, roomMap);
     }
     const wasAbsent = !roomMap.has(uId);
-    const regEntryForPresence = typeof registeredUsersStore !== 'undefined' && Array.isArray(registeredUsersStore)
-      ? registeredUsersStore.find((u: any) => u && u.user && String(u.user.id) === uId)
-      : undefined;
+    const regUserForPresence = findRegisteredUserById(uId);
     const resolvedFrame = userObj.equippedFrameId !== undefined
       ? userObj.equippedFrameId
-      : (regEntryForPresence?.user?.equippedFrameId ?? null);
+      : (regUserForPresence?.equippedFrameId ?? null);
     const resolvedEntrance = userObj.equippedEntranceId !== undefined
       ? userObj.equippedEntranceId
-      : (regEntryForPresence?.user?.equippedEntranceId ?? null);
+      : (regUserForPresence?.equippedEntranceId ?? null);
     roomMap.set(uId, {
       id: userObj.id,
       name: userObj.name || `عضو #${uId}`,
       avatar: userObj.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150',
       level: userObj.level || 1,
       country: userObj.country || 'الوطن العربي 🌍',
-      role: userObj.role || regEntryForPresence?.user?.role,
-      staffBadgeId: userObj.staffBadgeId !== undefined ? userObj.staffBadgeId : (regEntryForPresence?.user?.staffBadgeId ?? null),
+      role: userObj.role || regUserForPresence?.role,
+      staffBadgeId: userObj.staffBadgeId !== undefined ? userObj.staffBadgeId : (regUserForPresence?.staffBadgeId ?? null),
       equippedFrameId: resolvedFrame,
       equippedEntranceId: resolvedEntrance,
       lastSeen: Date.now()
@@ -1436,7 +1518,10 @@ async function startServer() {
 
   function getRegisteredUserByIdMap(): Map<string, any> {
     const now = Date.now();
-    if (registeredUsersIndexCache && now - registeredUsersIndexCache.builtAt < 500) {
+    const storeLen = typeof registeredUsersStore !== 'undefined' && Array.isArray(registeredUsersStore)
+      ? registeredUsersStore.length
+      : 0;
+    if (registeredUsersIndexCache && registeredUsersIndexCache.len === storeLen && now - registeredUsersIndexCache.builtAt < 1000) {
       return registeredUsersIndexCache.map;
     }
     const map = new Map<string, any>();
@@ -1449,7 +1534,7 @@ async function startServer() {
         }
       }
     }
-    registeredUsersIndexCache = { builtAt: now, map };
+    registeredUsersIndexCache = { builtAt: now, len: storeLen, map };
     return map;
   }
 
@@ -1738,6 +1823,8 @@ async function startServer() {
     return entry;
   }
 
+  const WS_BINARY_AUDIO_OPTS = { binary: true, compress: false } as const;
+
   function handleBinaryRoomAudio(ws: WebSocket, rawMsg: any) {
     const buf = Buffer.isBuffer(rawMsg)
       ? rawMsg
@@ -1826,7 +1913,7 @@ async function startServer() {
         peerWs.bufferedAmount < 96 * 1024
       ) {
         try {
-          peerWs.send(outBuf, { binary: true, compress: false });
+          peerWs.send(outBuf, WS_BINARY_AUDIO_OPTS);
         } catch {}
       }
     }
@@ -2036,7 +2123,7 @@ async function startServer() {
                 roomId: oldRoomId,
                 seq: Number(oldDetail.seatSeq) || 0,
                 serverNow: Date.now(),
-                detail: oldDetail
+                detail: buildLightRoomDetailForBroadcast(oldDetail)
               });
             }
             const oldSockets = getRoomPeerSockets(oldRoomId);
@@ -2077,6 +2164,7 @@ async function startServer() {
             isAlive: true
           });
           setPeerRoomIndex(ws, rId);
+          setPeerUserIndex(ws, uId);
           touchHttpRoomPresence(rId, {
             id: isNaN(Number(uId)) ? uId : Number(uId),
             name: userName,
@@ -2187,15 +2275,21 @@ async function startServer() {
         else if (data.type === "signal") {
           const { targetId, signal } = data;
           const sender = activePeers.get(ws);
-          if (sender) {
-            for (const [peerWs, peer] of activePeers.entries()) {
-              if (String(peer.roomId) === String(sender.roomId) && String(peer.userId) === String(targetId) && peerWs.readyState === WebSocket.OPEN) {
-                peerWs.send(JSON.stringify({
-                  type: "signal",
-                  senderId: sender.userId,
-                  signal
-                }));
-                break;
+          const tId = String(targetId || '').trim();
+          if (sender && tId) {
+            const targetSockets = userPeersMap.get(tId);
+            if (targetSockets) {
+              const signalPayload = JSON.stringify({
+                type: "signal",
+                senderId: sender.userId,
+                signal
+              });
+              for (const peerWs of targetSockets) {
+                const peer = activePeers.get(peerWs);
+                if (peer && String(peer.roomId) === String(sender.roomId) && peerWs.readyState === WebSocket.OPEN && peerWs.bufferedAmount < 512 * 1024) {
+                  try { peerWs.send(signalPayload); } catch {}
+                  break;
+                }
               }
             }
           }
@@ -2217,8 +2311,8 @@ async function startServer() {
                   isSpeaking: !!isSpeaking
                 });
                 for (const peerWs of roomSockets) {
-                  if (peerWs !== ws && peerWs.readyState === WebSocket.OPEN) {
-                    peerWs.send(payload);
+                  if (peerWs !== ws && peerWs.readyState === WebSocket.OPEN && peerWs.bufferedAmount < 512 * 1024) {
+                    try { peerWs.send(payload); } catch {}
                   }
                 }
               }
@@ -2234,12 +2328,8 @@ async function startServer() {
             userName: data.userName || sender?.userName || 'لاعب',
             userAvatar: data.userAvatar || sender?.userAvatar || undefined,
           };
-          // Broadcast to ALL users across ALL rooms
-          for (const [peerWs] of activePeers.entries()) {
-            if (peerWs.readyState === WebSocket.OPEN) {
-              peerWs.send(JSON.stringify(payload));
-            }
-          }
+          // Serialize once and broadcast to ALL connected users with backpressure guard
+          broadcastGlobalWs(payload);
         }
 
         else if (data.type === "room-gift") {
@@ -2321,11 +2411,7 @@ async function startServer() {
               senderName: senderName || sender?.userName || "المضيف",
               targetUserId: tId
             });
-            for (const [peerWs, peer] of activePeers.entries()) {
-              if (String(peer.userId) === tId && peerWs.readyState === WebSocket.OPEN) {
-                peerWs.send(invitePayload);
-              }
-            }
+            sendToUserPeers(tId, invitePayload);
           }
         }
 
@@ -2366,6 +2452,7 @@ async function startServer() {
             isAlive: true
           };
           activePeers.set(ws, nextPeer);
+          setPeerUserIndex(ws, uId);
           recordUserDailyActivityAndMedals(uId, { broadcast: true });
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({
@@ -2454,7 +2541,7 @@ async function startServer() {
                 roomId: oldRoomId,
                 seq: Number(oldDetail.seatSeq) || 0,
                 serverNow: Date.now(),
-                detail: oldDetail
+                detail: buildLightRoomDetailForBroadcast(oldDetail)
               });
             }
             const oldRoomSockets = getRoomPeerSockets(oldRoomId);
@@ -2550,9 +2637,9 @@ async function startServer() {
               timestamp: cleanMessage.timestamp
             };
             privateMessagesStore[chatId].updatedAt = Date.now();
-            scheduleLocalBackup(500);
+            scheduleLocalBackup(1000);
 
-            // Real-time broadcast to recipient's socket(s)
+            // Real-time broadcast to recipient's socket(s) via O(1) user index
             const payload = JSON.stringify({
               type: "private-message-received",
               chatId,
@@ -2561,12 +2648,7 @@ async function startServer() {
               message: cleanMessage,
               senderUser
             });
-
-            for (const [peerWs, peer] of activePeers.entries()) {
-              if (String(peer.userId) === String(toId) && peerWs.readyState === WebSocket.OPEN) {
-                peerWs.send(payload);
-              }
-            }
+            sendToUserPeers(toId, payload);
           }
         }
 
@@ -2580,11 +2662,7 @@ async function startServer() {
               toUserId: toId,
               isTyping: Boolean(data.isTyping),
             });
-            for (const [peerWs, peer] of activePeers.entries()) {
-              if (String(peer.userId) === String(toId) && peerWs.readyState === WebSocket.OPEN) {
-                peerWs.send(payload);
-              }
-            }
+            sendToUserPeers(toId, payload);
           }
         }
 
@@ -2602,18 +2680,14 @@ async function startServer() {
                   changed = true;
                 }
               }
-              if (changed) scheduleLocalBackup(800);
+              if (changed) scheduleLocalBackup(1000);
             }
             const payload = JSON.stringify({
               type: "dm-read",
               readerId,
               otherUserId: otherId,
             });
-            for (const [peerWs, peer] of activePeers.entries()) {
-              if (String(peer.userId) === String(otherId) && peerWs.readyState === WebSocket.OPEN) {
-                peerWs.send(payload);
-              }
-            }
+            sendToUserPeers(otherId, payload);
           }
         }
 
@@ -2642,11 +2716,7 @@ async function startServer() {
               callerAvatar: data.callerAvatar,
               signal: data.signal,
             });
-            for (const [peerWs, peer] of activePeers.entries()) {
-              if (String(peer.userId) === String(toId) && peerWs.readyState === WebSocket.OPEN) {
-                peerWs.send(payload);
-              }
-            }
+            sendToUserPeers(toId, payload);
           }
         }
 
@@ -2679,6 +2749,7 @@ async function startServer() {
         }
         activePeers.delete(ws);
         removePeerFromRoomIndex(ws);
+        removePeerFromUserIndex(ws);
 
         const roomIdStr = peer.roomId;
         const userIdStr = peer.userId;
@@ -2730,7 +2801,7 @@ async function startServer() {
                   roomId: String(roomIdStr),
                   seq: Number(detail.seatSeq) || 0,
                   serverNow: Date.now(),
-                  detail
+                  detail: buildLightRoomDetailForBroadcast(detail)
                 });
               }
               broadcastRoomParticipants(roomIdStr);
@@ -2971,7 +3042,11 @@ async function startServer() {
   function findRegisteredUserById(userId: any) {
     if (userId === undefined || userId === null || userId === '') return undefined;
     const uStr = String(userId).trim();
-    return registeredUsersStore.find((u: any) => u && u.user && String(u.user.id) === uStr)?.user;
+    if (!uStr) return undefined;
+    const map = getRegisteredUserByIdMap();
+    const hit = map.get(uStr);
+    if (hit) return hit;
+    return undefined;
   }
 
   function isRoomModerator(roomMeta: any, userId: any): boolean {
@@ -3817,8 +3892,8 @@ async function startServer() {
     const aNum = Number(userAId);
     const bNum = Number(userBId);
     if (!aNum || !bNum || aNum === bNum) return false;
-    const aUser = registeredUsersStore.find((u: any) => u && u.user && Number(u.user.id) === aNum)?.user;
-    const bUser = registeredUsersStore.find((u: any) => u && u.user && Number(u.user.id) === bNum)?.user;
+    const aUser = findRegisteredUserById(aNum);
+    const bUser = findRegisteredUserById(bNum);
     const aBlocksB = Array.isArray(aUser?.blockedUserIds) && aUser.blockedUserIds.some((id: any) => Number(id) === bNum);
     const bBlocksA = Array.isArray(bUser?.blockedUserIds) && bUser.blockedUserIds.some((id: any) => Number(id) === aNum);
     return Boolean(aBlocksB || bBlocksA);
@@ -3859,11 +3934,7 @@ async function startServer() {
       notificationsStore[key] = notificationsStore[key].slice(0, 60);
     }
     const wsStr = JSON.stringify({ type: "notification:new", userId: uidNum, notification: notif });
-    for (const [peerWs, peer] of activePeers.entries()) {
-      if (Number(peer.userId) === uidNum && peerWs.readyState === WebSocket.OPEN) {
-        peerWs.send(wsStr);
-      }
-    }
+    sendToUserPeers(uidNum, wsStr);
     return notif;
   }
 
@@ -4247,15 +4318,61 @@ async function startServer() {
     return rest;
   }
 
+  function getCachedDeduplicatedUsers() {
+    const storeLen = typeof registeredUsersStore !== 'undefined' && Array.isArray(registeredUsersStore)
+      ? registeredUsersStore.length
+      : 0;
+    if (
+      dedupedUsersCache &&
+      dedupedUsersCache.version === sharedStateVersion &&
+      dedupedUsersCache.len === storeLen
+    ) {
+      return dedupedUsersCache;
+    }
+    const list = getDeduplicatedUsers(registeredUsersStore);
+    const publicList = new Array(list.length);
+    const byIdMap = new Map<string, { raw: any; pub: any; idx: number }>();
+    for (let i = 0; i < list.length; i++) {
+      const rawEntry = list[i];
+      const pubEntry = sanitizePublicUserEntry(rawEntry);
+      publicList[i] = pubEntry;
+      const uid = rawEntry?.user?.id;
+      if (uid !== undefined && uid !== null) {
+        byIdMap.set(String(uid), { raw: rawEntry, pub: pubEntry, idx: i });
+      }
+    }
+    dedupedUsersCache = {
+      version: sharedStateVersion,
+      len: storeLen,
+      list,
+      publicList,
+      byIdMap,
+    };
+    return dedupedUsersCache;
+  }
+
   function getPublicRegisteredUsersList(users: any[], viewerIdStr?: string): any[] {
+    if (users === registeredUsersStore) {
+      const cached = getCachedDeduplicatedUsers();
+      if (!viewerIdStr) return cached.publicList;
+      const viewerNum = Number(viewerIdStr);
+      if (viewerNum === OWNER_USER_ID || cached.byIdMap.get(viewerIdStr)?.raw?.user?.role === 'owner') {
+        return cached.list.map((entry) => sanitizePublicUserEntry(entry, viewerIdStr));
+      }
+      const selfInfo = cached.byIdMap.get(viewerIdStr);
+      if (!selfInfo) return cached.publicList;
+      const nextList = cached.publicList.slice();
+      nextList[selfInfo.idx] = sanitizePublicUserEntry(selfInfo.raw, viewerIdStr);
+      return nextList;
+    }
     return getDeduplicatedUsers(users).map((entry) => sanitizePublicUserEntry(entry, viewerIdStr));
   }
 
   function sanitizeRoomForPublic(room: any, callerId?: string) {
     if (!room || typeof room !== 'object') return room;
     let resolvedCountry = typeof room.country === 'string' ? room.country.trim() : '';
-    if (!resolvedCountry && room.ownerId && typeof registeredUsersStore !== 'undefined' && Array.isArray(registeredUsersStore)) {
-      const ownerUser = registeredUsersStore.find((u: any) => u?.user && String(u.user.id) === String(room.ownerId))?.user;
+    if (!resolvedCountry && room.ownerId) {
+      const ownerUser = findRegisteredUserById(room.ownerId);
       if (ownerUser && typeof ownerUser.country === 'string' && ownerUser.country.trim()) {
         resolvedCountry = ownerUser.country.trim();
       }
@@ -4596,7 +4713,16 @@ async function startServer() {
       changed = true;
     }
 
+    // Fast-path: on repeat WebSocket reconnects the same day without delta, skip heavy medal re-evaluation
+    if (!changed && (entry as any)._medalsCheckedDate === todayKey) {
+      return {
+        user: entry.user,
+        newlyUnlockedIds: [],
+      };
+    }
+
     const normalized = normalizeUserEntry(entry);
+    (normalized as any)._medalsCheckedDate = todayKey;
     const nextMedals: string[] = Array.isArray(normalized?.user?.unlockedMedalIds)
       ? normalized.user.unlockedMedalIds
       : [];
@@ -4616,6 +4742,7 @@ async function startServer() {
       }
     } else {
       registeredUsersStore[idx] = normalized;
+      registeredUsersIndexCache = null;
     }
 
     return {
@@ -5184,7 +5311,7 @@ async function startServer() {
       bannedDevicesStore,
       lockedRoomIdsStore,
       bannersStore,
-      registeredUsersStore: getDeduplicatedUsers(registeredUsersStore),
+      registeredUsersStore: getCachedDeduplicatedUsers().list,
       privateMessagesStore,
       fruitGridDailyStatsStore,
       gameDailyStatsStore,
@@ -5482,6 +5609,7 @@ async function startServer() {
   }
 
   function saveLocalBackup() {
+    invalidateHotScalabilityCaches();
     void flushLocalBackupAsync();
     scheduleCloudSqlSync(2500);
   }
@@ -7617,7 +7745,7 @@ async function startServer() {
           roomId: roomIdStr,
           seq: Number(leaveDetail.seatSeq) || 0,
           serverNow: Date.now(),
-          detail: leaveDetail
+          detail: buildLightRoomDetailForBroadcast(leaveDetail)
         });
       }
       broadcastRoomEvent(roomIdStr, { type: "peer-left", userId: targetUid });
@@ -7637,13 +7765,13 @@ async function startServer() {
     const verifiedCaller = getVerifiedCaller(req);
     const callerIdStr = verifiedCaller?.id ? String(verifiedCaller.id) : '';
     if (activeRoomIdQ && userIdQ && userIdQ !== '0') {
-      const regEntry = registeredUsersStore.find((u: any) => u && u.user && String(u.user.id) === userIdQ);
+      const regUser = findRegisteredUserById(userIdQ);
       const wasAbsent = touchHttpRoomPresence(activeRoomIdQ, {
         id: isNaN(Number(userIdQ)) ? userIdQ : Number(userIdQ),
-        name: req.query.userName ? String(req.query.userName) : (regEntry?.user?.name || `عضو #${userIdQ}`),
-        avatar: regEntry?.user?.avatar || '',
-        level: regEntry?.user?.level || 1,
-        country: regEntry?.user?.country || 'الوطن العربي 🌍'
+        name: req.query.userName ? String(req.query.userName) : (regUser?.name || `عضو #${userIdQ}`),
+        avatar: regUser?.avatar || '',
+        level: regUser?.level || 1,
+        country: regUser?.country || 'الوطن العربي 🌍'
       });
       if (wasAbsent) {
         broadcastRoomParticipants(activeRoomIdQ);
@@ -7654,12 +7782,24 @@ async function startServer() {
     const liveCounts = getOnlineRoomCounts();
     const activeRoomParticipants = activeRoomIdQ ? getRoomParticipants(activeRoomIdQ) : undefined;
     const needsCloudHydrate = !cloudHydratedOnce && roomsStore.length === 0 && momentsStore.length === 0;
-    const stateCacheKey = `${callerIdStr}:${needsCloudHydrate ? '1' : '0'}`;
     const nowMs = Date.now();
-    let cachedState = apiStateResponseCache.get(stateCacheKey);
-    if (!cachedState || nowMs - cachedState.builtAt >= 1000) {
-      const stablePayload = {
-        rooms: roomsStore.map((r: any) => sanitizeRoomForPublic(r, callerIdStr)),
+
+    // Build shared public snapshot ONCE per state version/window instead of 300x per user
+    const deduped = getCachedDeduplicatedUsers();
+    if (
+      !sharedPublicStateCache ||
+      sharedPublicStateCache.version !== sharedStateVersion ||
+      sharedPublicStateCache.needsCloudHydrate !== needsCloudHydrate ||
+      nowMs - sharedPublicStateCache.builtAt >= 1000
+    ) {
+      const ownerIdsWithPasscode = new Set<string>();
+      const publicRooms = roomsStore.map((r: any) => {
+        if (r && r.ownerId && r.passcode && String(r.passcode).trim() !== '') {
+          ownerIdsWithPasscode.add(String(r.ownerId));
+        }
+        return sanitizeRoomForPublic(r);
+      });
+      const tailPayload = {
         roomDetails: roomDetailsStore,
         customButtons: customButtonsStore,
         customEmojis: sanitizeCustomEmojisServer(customEmojisStore),
@@ -7670,7 +7810,6 @@ async function startServer() {
         lockedRoomIds: lockedRoomIdsStore,
         broadcastMessage: "",
         banners: bannersStore,
-        registeredUsers: getPublicRegisteredUsersList(registeredUsersStore, callerIdStr),
         migratedUserIds: migratedUserIdsStore,
         families: familiesStore,
         relationships: relationshipsStore,
@@ -7678,13 +7817,73 @@ async function startServer() {
         needsCloudHydrate,
         isQuotaExceeded: false
       };
-      const stableJson = JSON.stringify(stablePayload);
-      const stateHash = computeStateHash(`${callerIdStr}:${stableJson}`);
-      cachedState = { json: stableJson, hash: stateHash, builtAt: nowMs };
-      if (apiStateResponseCache.size > 400) {
-        apiStateResponseCache.clear();
+      const publicRoomsJson = JSON.stringify(publicRooms);
+      const publicUsersJson = JSON.stringify(deduped.publicList);
+      const tailJsonFragment = JSON.stringify(tailPayload).slice(1);
+      const publicStateJson = `{"rooms":${publicRoomsJson},"registeredUsers":${publicUsersJson},${tailJsonFragment}`;
+      const publicStateHash = computeStateHash(`public:${publicStateJson}`);
+      sharedPublicStateCache = {
+        version: sharedStateVersion,
+        needsCloudHydrate,
+        builtAt: nowMs,
+        publicRoomsJson,
+        publicUsersJson,
+        tailJsonFragment,
+        publicStateJson,
+        publicStateHash,
+        ownerIdsWithPasscode,
+      };
+    }
+
+    const callerInfo = callerIdStr ? deduped.byIdMap.get(callerIdStr) : undefined;
+    const callerRawUser = callerInfo?.raw?.user || verifiedCaller;
+    const isAppOwner = Boolean(
+      callerIdStr &&
+      (Number(callerIdStr) === OWNER_USER_ID || callerRawUser?.role === 'owner')
+    );
+    const ownsPasscodeRoom = Boolean(
+      callerIdStr && sharedPublicStateCache.ownerIdsWithPasscode.has(callerIdStr)
+    );
+    const hasPrivateUserFields = Boolean(
+      callerInfo?.raw?.user &&
+      (
+        (Array.isArray(callerInfo.raw.user.blockedUserIds) && callerInfo.raw.user.blockedUserIds.length > 0) ||
+        Boolean(callerInfo.raw.user.isInvisibleMode) ||
+        (Array.isArray(callerInfo.raw.user.rechargeAgencyLogs) && callerInfo.raw.user.rechargeAgencyLogs.length > 0)
+      )
+    );
+
+    let cachedState: { json: string; hash: string; builtAt: number };
+    if (!isAppOwner && !ownsPasscodeRoom && !hasPrivateUserFields) {
+      cachedState = {
+        json: sharedPublicStateCache.publicStateJson,
+        hash: sharedPublicStateCache.publicStateHash,
+        builtAt: sharedPublicStateCache.builtAt,
+      };
+    } else {
+      const stateCacheKey = `${callerIdStr}:${sharedStateVersion}:${needsCloudHydrate ? '1' : '0'}`;
+      let perUserCached = apiStateResponseCache.get(stateCacheKey);
+      if (!perUserCached || nowMs - perUserCached.builtAt >= 1000) {
+        const roomsJson = (isAppOwner || ownsPasscodeRoom)
+          ? JSON.stringify(roomsStore.map((r: any) => sanitizeRoomForPublic(r, callerIdStr)))
+          : sharedPublicStateCache.publicRoomsJson;
+        let usersJson = sharedPublicStateCache.publicUsersJson;
+        if (isAppOwner) {
+          usersJson = JSON.stringify(deduped.list.map((e) => sanitizePublicUserEntry(e, callerIdStr)));
+        } else if (hasPrivateUserFields && callerInfo) {
+          const patched = deduped.publicList.slice();
+          patched[callerInfo.idx] = sanitizePublicUserEntry(callerInfo.raw, callerIdStr);
+          usersJson = JSON.stringify(patched);
+        }
+        const customJson = `{"rooms":${roomsJson},"registeredUsers":${usersJson},${sharedPublicStateCache.tailJsonFragment}`;
+        const customHash = computeStateHash(`${callerIdStr}:${customJson}`);
+        perUserCached = { json: customJson, hash: customHash, builtAt: nowMs };
+        if (apiStateResponseCache.size > 400) {
+          apiStateResponseCache.clear();
+        }
+        apiStateResponseCache.set(stateCacheKey, perUserCached);
       }
-      apiStateResponseCache.set(stateCacheKey, cachedState);
+      cachedState = perUserCached;
     }
 
     const stateHash = cachedState.hash;
@@ -9384,12 +9583,7 @@ async function startServer() {
           timestamp: now
         };
         if (jackpotEvent.isGlobal || !roomId) {
-          const jStr = JSON.stringify(jackpotEvent);
-          for (const [peerWs] of activePeers.entries()) {
-            if (peerWs.readyState === WebSocket.OPEN) {
-              peerWs.send(jStr);
-            }
-          }
+          broadcastGlobalWs(jackpotEvent);
         } else {
           broadcastRoomEvent(roomId, jackpotEvent);
         }
@@ -12185,10 +12379,7 @@ async function startServer() {
       if (!verifiedCaller) {
         return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً لإرسال الصور في الغرفة" });
       }
-      const callerEntry = registeredUsersStore.find(
-        (u: any) => u && u.user && Number(u.user.id) === Number(verifiedCaller.id)
-      );
-      const callerUserObj = callerEntry?.user || verifiedCaller;
+      const callerUserObj = findRegisteredUserById(verifiedCaller.id) || verifiedCaller;
       const authoritativeWealthXp = Math.max(0, Math.floor(Number(callerUserObj?.wealthXp || 0)));
       const authoritativeWealthLevel = calculateLevelFromXp(authoritativeWealthXp);
       if (authoritativeWealthLevel < 5) {
@@ -12219,10 +12410,7 @@ async function startServer() {
     ) {
       return res.status(403).json({ error: "تم كتم الدردشة عنك داخل هذه الغرفة بقرار الإدارة", chatMuted: true });
     }
-    const regSenderEntry = hasSenderId
-      ? registeredUsersStore.find((u: any) => u && u.user && Number(u.user.id) === numericSenderId)
-      : null;
-    const regSender = regSenderEntry?.user || null;
+    const regSender = hasSenderId ? (findRegisteredUserById(numericSenderId) || null) : null;
 
     const validBubble = typeof senderBubbleId === 'string' && getStoreBubbleById(senderBubbleId)
       ? senderBubbleId
@@ -12308,7 +12496,7 @@ async function startServer() {
     }
     (roomDetailsStore[roomId] as any).updatedAt = Date.now();
 
-    saveLocalBackup();
+    scheduleLocalBackup(1000);
 
     broadcastRoomEvent(roomId, { type: "chat-message", roomId: String(roomId), message: newMsg });
 
@@ -12424,9 +12612,9 @@ async function startServer() {
     };
     privateMessagesStore[chatId].updatedAt = Date.now();
 
-    saveLocalBackup();
+    scheduleLocalBackup(1000);
 
-    // Broadcast to recipient
+    // Broadcast to recipient via O(1) user index
     const payload = JSON.stringify({
       type: "private-message-received",
       chatId,
@@ -12435,11 +12623,7 @@ async function startServer() {
       message: cleanMessage,
       senderUser
     });
-    for (const [peerWs, peer] of activePeers.entries()) {
-      if (String(peer.userId) === String(toId) && peerWs.readyState === WebSocket.OPEN) {
-        peerWs.send(payload);
-      }
-    }
+    sendToUserPeers(toId, payload);
 
     res.json({ status: "ok", chat: privateMessagesStore[chatId], message: cleanMessage });
   });
@@ -12828,8 +13012,9 @@ async function startServer() {
       });
     }
     broadcastSeatStateUpdated(roomId, detail, { action: isLocked ? 'lock' : 'unlock', seatNum });
-    broadcastRoomEvent(roomId, { type: "room-details-updated", roomId: String(roomId), seq, serverNow: Date.now(), detail });
+    broadcastRoomEvent(roomId, { type: "room-details-updated", roomId: String(roomId), seq, serverNow: Date.now(), detail: buildLightRoomDetailForBroadcast(detail) });
     broadcastRoomParticipants(roomId);
+    invalidateRoomAudioAcl(roomId);
     scheduleLocalBackup(1200);
 
     res.json({ status: "ok", seq, detail });
@@ -12932,7 +13117,8 @@ async function startServer() {
     detail.messages.unshift(sysMsg);
     detail.messages = detail.messages.slice(0, 50);
     (detail as any).updatedAt = Date.now();
-    saveLocalBackup();
+    invalidateRoomAudioAcl(roomId);
+    scheduleLocalBackup(800);
 
     broadcastRoomEvent(roomId, {
       type: "force-mic-mute",
@@ -12949,7 +13135,7 @@ async function startServer() {
       });
     }
     broadcastRoomEvent(roomId, { type: "chat-message", roomId: String(roomId), message: sysMsg });
-    broadcastRoomEvent(roomId, { type: "room-details-updated", roomId: String(roomId), detail });
+    broadcastRoomEvent(roomId, { type: "room-details-updated", roomId: String(roomId), detail: buildLightRoomDetailForBroadcast(detail) });
     res.json({ status: "ok", detail });
   });
 
@@ -13019,10 +13205,11 @@ async function startServer() {
     const seq = Number(detail.seatSeq) || bumpRoomSeatSeq(detail);
     (detail as any).updatedAt = Date.now();
 
+    invalidateRoomAudioAcl(roomId);
     broadcastSeatStateUpdated(roomId, detail, { action: 'kick', userId: tIdStr });
     broadcastRoomEvent(roomId, { type: "peer-left", userId: tIdStr });
     broadcastRoomEvent(roomId, { type: "chat-message", roomId: String(roomId), message: sysMsg });
-    broadcastRoomEvent(roomId, { type: "room-details-updated", roomId: String(roomId), seq, serverNow: Date.now(), detail });
+    broadcastRoomEvent(roomId, { type: "room-details-updated", roomId: String(roomId), seq, serverNow: Date.now(), detail: buildLightRoomDetailForBroadcast(detail) });
     broadcastRoomParticipants(roomId);
     broadcastRoomCountsToAll();
     scheduleLocalBackup(1200);

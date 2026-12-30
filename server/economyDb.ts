@@ -1230,9 +1230,10 @@ export class EconomyDatabase {
       const sess = this.getFishingSessionUnsafe(params.userId);
       sess.spent += safeAmt;
       sess.firedBudget += safeAmt;
+      const prevBarrelThreshold = Math.max(120_000, Math.max(sess.barrelMaxPower || 10_000, 10_000) * 12);
       sess.barrelSpentProgress += safeAmt;
-      if (unitPower > 0) {
-        // Track dominant recent power so barrel payout scales fairly to what funded it
+      if (unitPower > 0 && sess.barrelSpentProgress - safeAmt < prevBarrelThreshold) {
+        // Track dominant recent power without wiping an already-full 100% barrel
         sess.barrelMaxPower = sess.barrelMaxPower === 0 ? unitPower : Math.min(Math.max(sess.barrelMaxPower, unitPower), 4_000_000);
       }
       if (params.mode === 'hook') {
@@ -1395,8 +1396,9 @@ export class EconomyDatabase {
         charged += safeAmt;
         sess.spent += safeAmt;
         sess.firedBudget += safeAmt;
+        const prevBarrelThreshold = Math.max(120_000, Math.max(sess.barrelMaxPower || 10_000, 10_000) * 12);
         sess.barrelSpentProgress += safeAmt;
-        if (safePower > 0) {
+        if (safePower > 0 && sess.barrelSpentProgress - safeAmt < prevBarrelThreshold) {
           sess.barrelMaxPower = sess.barrelMaxPower === 0 ? safePower : Math.min(Math.max(sess.barrelMaxPower, safePower), 4_000_000);
         }
         if (f.mode === 'hook') {

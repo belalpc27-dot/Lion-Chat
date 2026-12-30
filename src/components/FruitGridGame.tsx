@@ -1025,7 +1025,7 @@ function FruitGridGameInner({
       }
     };
     const betPoll = setInterval(() => {
-      if (!isMountedRef.current || isClosedRef.current) return;
+      if (!isMountedRef.current || isClosedRef.current || document.hidden) return;
       const nowMs = Date.now();
       const cycleMs = nowMs % EPOCH_MS;
       if (cycleMs < BETTING_MS) {

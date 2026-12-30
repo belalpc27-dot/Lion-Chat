@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useRef, lazy, Suspense, startTransition } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { SwipeBottomSheet } from './SwipeBottomSheet.tsx';
@@ -371,6 +371,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 }) => {
   const { dir, countryName } = useAppI18n();
   const [activeHeaderTab, setActiveHeaderTab] = useState<'popular' | 'myspace'>(activeTab);
+  const [myspaceMounted, setMyspaceMounted] = useState<boolean>(activeTab === 'myspace');
   const [mySpaceSubTab, setMySpaceSubTab] = useState<'recent' | 'rooms' | 'users'>('rooms');
   const [usersFollowMode, setUsersFollowMode] = useState<'following' | 'followers'>('following');
 
@@ -386,15 +387,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   pullDistanceRef.current = pullDistance;
   const isRefreshingRef = useRef(false);
   isRefreshingRef.current = isRefreshing;
+  const isTabActiveRef = useRef(isTabActive);
+  isTabActiveRef.current = isTabActive;
+  const refreshGenRef = useRef(0);
+  const justFinishedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (myspaceMounted) return;
+    const timer = window.setTimeout(() => {
+      startTransition(() => setMyspaceMounted(true));
+    }, 1600);
+    return () => window.clearTimeout(timer);
+  }, [myspaceMounted]);
+
+  useEffect(() => {
+    if (activeTab === 'myspace') {
+      setMyspaceMounted(true);
+    }
     if (activeTab && activeTab !== activeHeaderTab) {
       setActiveHeaderTab(activeTab);
     }
   }, [activeTab]);
 
   const handleTabSwitch = (tab: 'popular' | 'myspace') => {
-    setActiveHeaderTab(tab);
+    if (tab === 'myspace' && !myspaceMounted) {
+      setMyspaceMounted(true);
+    }
+    startTransition(() => {
+      setActiveHeaderTab(tab);
+    });
     if (onTabChange) {
       onTabChange(tab);
     }
@@ -851,7 +872,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   useEffect(() => {
     const onHardwareBack = (e: Event) => {
       const detail = (e as CustomEvent).detail || {};
-      if (detail.isRoomOpen || detail.hasTopOverlay) return;
+      if (detail.isRoomOpen || detail.hasTopOverlay || !isTabActiveRef.current) return;
       const s = backStateRef.current;
       if (s.showCustomerServiceModal) {
         e.preventDefault();
@@ -879,8 +900,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 
   // Native smooth Pull-to-Refresh for both Popular & My Space scroll containers
   useEffect(() => {
-    if (!isTabActive) {
+    const resetPtrState = () => {
+      if (justFinishedTimerRef.current !== null) {
+        window.clearTimeout(justFinishedTimerRef.current);
+        justFinishedTimerRef.current = null;
+      }
+      refreshGenRef.current += 1;
+      isRefreshingRef.current = false;
+      pullDistanceRef.current = 0;
+      setIsRefreshing(false);
+      setJustRefreshed(false);
       setPullDistance(0);
+    };
+
+    if (!isTabActive) {
+      resetPtrState();
       return;
     }
     const scrollEl = activeHeaderTab === 'popular' ? popularScrollRef.current : myspaceScrollRef.current;
@@ -891,7 +925,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     let direction: 'pending' | 'vertical' | 'cancelled' = 'pending';
     let isMouseDown = false;
     let suppressNextClick = false;
-    let justFinishedTimer: number | null = null;
 
     const hasModalOpen = () => {
       const s = backStateRef.current;
@@ -899,27 +932,47 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     };
 
     const triggerRefresh = async () => {
-      if (isRefreshingRef.current) return;
+      if (isRefreshingRef.current || !isTabActiveRef.current) return;
+      const myGen = ++refreshGenRef.current;
+      if (justFinishedTimerRef.current !== null) {
+        window.clearTimeout(justFinishedTimerRef.current);
+        justFinishedTimerRef.current = null;
+      }
       isRefreshingRef.current = true;
       setIsRefreshing(true);
+      setJustRefreshed(false);
+      pullDistanceRef.current = 0;
       setPullDistance(0);
+      let timeoutId: number | null = null;
       try {
-        await onRefreshRef.current?.();
-      } catch {
-        // Ignore transient sync errors; UI still snaps cleanly
+        const refreshTask = Promise.resolve(onRefreshRef.current?.()).catch(() => {});
+        const safetyTimeout = new Promise<void>((resolve) => {
+          timeoutId = window.setTimeout(resolve, 5000);
+        });
+        await Promise.race([refreshTask, safetyTimeout]);
       } finally {
+        if (timeoutId !== null) {
+          window.clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        // If user switched tabs or started another refresh while awaiting, never mutate stale UI
+        if (refreshGenRef.current !== myGen || !isTabActiveRef.current) {
+          return;
+        }
         isRefreshingRef.current = false;
         setIsRefreshing(false);
         setJustRefreshed(true);
-        if (justFinishedTimer) window.clearTimeout(justFinishedTimer);
-        justFinishedTimer = window.setTimeout(() => {
-          setJustRefreshed(false);
+        justFinishedTimerRef.current = window.setTimeout(() => {
+          justFinishedTimerRef.current = null;
+          if (refreshGenRef.current === myGen) {
+            setJustRefreshed(false);
+          }
         }, 550);
       }
     };
 
     const startGesture = (clientX: number, clientY: number) => {
-      if (isRefreshingRef.current || hasModalOpen()) return;
+      if (!isTabActiveRef.current || isRefreshingRef.current || hasModalOpen()) return;
       if (scrollEl.scrollTop > 1) return;
       startX = clientX;
       startY = clientY;
@@ -927,7 +980,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     };
 
     const moveGesture = (clientX: number, clientY: number, preventDefault?: () => void) => {
-      if (startY === null || startX === null || direction === 'cancelled' || isRefreshingRef.current) return;
+      if (!isTabActiveRef.current || startY === null || startX === null || direction === 'cancelled' || isRefreshingRef.current) return;
 
       const dx = Math.abs(clientX - startX);
       const dy = clientY - startY;
@@ -936,6 +989,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         if (dx < 7 && Math.abs(dy) < 7) return;
         if (dx > Math.abs(dy) || dy <= 0 || scrollEl.scrollTop > 1) {
           direction = 'cancelled';
+          pullDistanceRef.current = 0;
           setPullDistance(0);
           return;
         }
@@ -971,9 +1025,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
       startX = null;
       direction = 'pending';
       isMouseDown = false;
-      if (pulled >= PULL_REFRESH_THRESHOLD && !isRefreshingRef.current) {
+      if (isTabActiveRef.current && pulled >= PULL_REFRESH_THRESHOLD && !isRefreshingRef.current) {
         void triggerRefresh();
       } else {
+        pullDistanceRef.current = 0;
         setPullDistance(0);
       }
       if (suppressNextClick) {
@@ -1030,7 +1085,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
     window.addEventListener('mouseup', onMouseUp);
 
     return () => {
-      if (justFinishedTimer) window.clearTimeout(justFinishedTimer);
+      startY = null;
+      startX = null;
+      direction = 'pending';
+      isMouseDown = false;
+      suppressNextClick = false;
+      resetPtrState();
       scrollEl.removeEventListener('click', onClickCapture, true);
       scrollEl.removeEventListener('touchstart', onTouchStart);
       scrollEl.removeEventListener('touchmove', onTouchMove);
@@ -1761,6 +1821,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
           data-subtab-active={activeHeaderTab === 'myspace' ? 'true' : 'false'}
           className="absolute inset-0 subtab-pane-layer flex flex-col z-10 overflow-hidden"
         >
+          {myspaceMounted && (
+          <>
           <PullToRefreshIndicator
             pullDistance={activeHeaderTab === 'myspace' ? pullDistance : 0}
             isRefreshing={activeHeaderTab === 'myspace' && isRefreshing}
@@ -2216,6 +2278,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
               </button>
             )}
           </main>
+          </>
+          )}
         </div>
       </div>
 

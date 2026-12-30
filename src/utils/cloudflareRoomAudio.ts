@@ -516,6 +516,7 @@ export class CloudflareRoomAudioClient {
       entry.audioEl = el;
     }
     entry.audioEl.srcObject = stream;
+    entry.audioEl.volume = 1.0;
     entry.audioEl.muted = this.isPlaybackMuted || this.blockedUserIds.has(entry.publisherUserId);
     entry.audioEl.play().catch(() => {});
   }

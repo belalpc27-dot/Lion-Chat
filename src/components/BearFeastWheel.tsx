@@ -658,7 +658,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
       return;
     }
     const intervalId = setInterval(() => {
-      if (!isMountedRef.current || isClosedRef.current) return;
+      if (!isMountedRef.current || isClosedRef.current || document.hidden) return;
       setHandSlotIndex(prev => (prev + 1) % FOOD_SLOTS.length);
     }, 1450);
     return () => clearInterval(intervalId);
@@ -1065,7 +1065,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
       }
     };
     const betPoll = setInterval(() => {
-      if (!isMountedRef.current || isClosedRef.current) return;
+      if (!isMountedRef.current || isClosedRef.current || document.hidden) return;
       const nowMs = Date.now();
       const cycleMs = nowMs % EPOCH_MS;
       if (cycleMs < BETTING_MS) {
@@ -1583,7 +1583,7 @@ const BearFeastWheelInner: React.FC<BearFeastWheelProps> = ({
           return;
         }
         const nextSec = Math.max(1, Math.ceil((overlayDurationMs - elapsed) / 1000));
-        setResultPopupData((prev) => (prev ? { ...prev, countdown: nextSec } : null));
+        setResultPopupData((prev) => (prev && prev.countdown !== nextSec ? { ...prev, countdown: nextSec } : prev));
       }, 250);
     }, 750);
   };

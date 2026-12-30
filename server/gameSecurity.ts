@@ -87,7 +87,7 @@ export const REGISTERED_GAME_POLICIES: Record<string, RegisteredGamePolicy> = {
     minBet: 10000,
     maxBet: 4_000_000,
     allowedBetSteps: [10000, 50000, 100000, 1000000, 2000000, 4000000],
-    maxRequestsPerWindow: 55,
+    maxRequestsPerWindow: 75,
     rateWindowMs: 5000,
     maxReasonableMultiplier: 1200,
   },

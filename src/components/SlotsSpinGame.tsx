@@ -213,7 +213,7 @@ const SlotsSpinGameInner: React.FC<SlotsSpinGameProps> = ({
   // Audio, timers & animation cleanup refs
   const audioRef = useRef<SlotsAudioEngine | null>(null);
   const isMountedRef = useRef<boolean>(true);
-  const rafIdsRef = useRef<number[]>([]);
+  const rafIdsRef = useRef<[number, number, number]>([0, 0, 0]);
   const timeoutIdsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const holdTimerRef = useRef<number | null>(null);
   const holdLongTriggeredRef = useRef<boolean>(false);
@@ -252,12 +252,12 @@ const SlotsSpinGameInner: React.FC<SlotsSpinGameProps> = ({
       .catch(() => {});
 
     const jackpotTicker = setInterval(() => {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || document.hidden || isReelsSpinningRef.current) return;
       setJackpotPool((prev) => prev + Math.floor(35 + Math.random() * 145));
     }, 1700);
 
     const pingTicker = setInterval(() => {
-      if (!isMountedRef.current) return;
+      if (!isMountedRef.current || document.hidden || isReelsSpinningRef.current) return;
       setPingMs(42 + Math.floor(Math.random() * 44));
     }, 3500);
 
@@ -268,9 +268,11 @@ const SlotsSpinGameInner: React.FC<SlotsSpinGameProps> = ({
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
       if (stopUnlockTimerRef.current) clearTimeout(stopUnlockTimerRef.current);
       if (holdTimerRef.current !== null) cancelAnimationFrame(holdTimerRef.current);
-      rafIdsRef.current.forEach((id) => cancelAnimationFrame(id));
+      rafIdsRef.current.forEach((id) => {
+        if (id) cancelAnimationFrame(id);
+      });
       timeoutIdsRef.current.forEach((t) => clearTimeout(t));
-      rafIdsRef.current = [];
+      rafIdsRef.current = [0, 0, 0];
       timeoutIdsRef.current = [];
       if (celebrationDoneResolverRef.current) {
         celebrationDoneResolverRef.current();
@@ -369,9 +371,9 @@ const SlotsSpinGameInner: React.FC<SlotsSpinGameProps> = ({
               }
 
               if (st < 1) {
-                const id = requestAnimationFrame(frame);
-                rafIdsRef.current.push(id);
+                rafIdsRef.current[reelIdx] = requestAnimationFrame(frame);
               } else {
+                rafIdsRef.current[reelIdx] = 0;
                 audioRef.current?.playReelStop(reelIdx, false);
                 setReels((prev) => {
                   const next = [...prev] as [ReelState, ReelState, ReelState];
@@ -426,9 +428,9 @@ const SlotsSpinGameInner: React.FC<SlotsSpinGameProps> = ({
           }
 
           if (t < 1) {
-            const id = requestAnimationFrame(frame);
-            rafIdsRef.current.push(id);
+            rafIdsRef.current[reelIdx] = requestAnimationFrame(frame);
           } else {
+            rafIdsRef.current[reelIdx] = 0;
             audioRef.current?.playReelStop(reelIdx, reelIdx < 2 && showTensionOnReel3);
             setReels((prev) => {
               const next = [...prev] as [ReelState, ReelState, ReelState];
@@ -447,8 +449,10 @@ const SlotsSpinGameInner: React.FC<SlotsSpinGameProps> = ({
           }
         };
 
-        const id = requestAnimationFrame(frame);
-        rafIdsRef.current.push(id);
+        if (rafIdsRef.current[reelIdx]) {
+          cancelAnimationFrame(rafIdsRef.current[reelIdx]);
+        }
+        rafIdsRef.current[reelIdx] = requestAnimationFrame(frame);
       });
     },
     [isPerformanceMode]
@@ -702,11 +706,15 @@ const SlotsSpinGameInner: React.FC<SlotsSpinGameProps> = ({
 
     const holdStart = performance.now();
     const holdTargetMs = 560;
+    let lastHoldUiAt = 0;
 
     const tickHold = (now: number) => {
       if (!isMountedRef.current) return;
       const pct = Math.min(1, (now - holdStart) / holdTargetMs);
-      setHoldProgress(pct);
+      if (pct >= 1 || now - lastHoldUiAt >= 33) {
+        lastHoldUiAt = now;
+        setHoldProgress(pct);
+      }
       if (pct >= 1) {
         holdLongTriggeredRef.current = true;
         setHoldProgress(0);

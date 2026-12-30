@@ -344,8 +344,20 @@ const TurnCountdownRing: React.FC<{
     let rafId = 0;
     let lastSecText = '';
     let lastColor = '';
+    let lastUpdateAt = 0;
+    let lastOffset = -1;
 
-    const tick = () => {
+    const tick = (now: number) => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      if (lastUpdateAt !== 0 && now - lastUpdateAt < 66) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      lastUpdateAt = now;
+
       const effectiveNow = Date.now() + clockOffsetMs;
       const elapsed = Math.max(0, effectiveNow - turnStartedAt);
       const remainingMs = Math.max(0, TURN_DURATION_MS - elapsed);
@@ -355,7 +367,10 @@ const TurnCountdownRing: React.FC<{
       const el = circleRef.current;
       if (el) {
         const offset = ringCircumference * (1 - frac);
-        el.setAttribute('stroke-dashoffset', String(offset));
+        if (Math.abs(offset - lastOffset) >= 0.15 || remainingMs <= 0) {
+          lastOffset = offset;
+          el.setAttribute('stroke-dashoffset', String(offset));
+        }
         if (color !== lastColor) {
           el.setAttribute('stroke', color);
         }

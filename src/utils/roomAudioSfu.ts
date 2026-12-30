@@ -484,6 +484,8 @@ class LionAudioPlaybackProcessor extends AudioWorkletProcessor {
     this.ringCapacity = Math.max(49152, Math.round(sampleRate * 2.0));
     this.masterMuted = false;
     this.mixGain = 1.0;
+    this.commGain = 1.02;
+    this.targetCommGain = 1.02;
     this.fadeSamples = Math.max(96, Math.round(sampleRate * 0.006));
     this.port.onmessage = (ev) => {
       const msg = ev.data;
@@ -497,6 +499,11 @@ class LionAudioPlaybackProcessor extends AudioWorkletProcessor {
         );
       } else if (msg.type === 'muteAll') {
         this.masterMuted = Boolean(msg.muted);
+      } else if (msg.type === 'commBoost') {
+        const g = Number(msg.gain);
+        if (Number.isFinite(g) && g >= 0.5 && g <= 1.6) {
+          this.targetCommGain = g;
+        }
       } else if (msg.type === 'muteSpeaker') {
         const sp = this.speakers.get(msg.speakerId);
         if (sp) sp.muted = Boolean(msg.muted);
@@ -527,6 +534,8 @@ class LionAudioPlaybackProcessor extends AudioWorkletProcessor {
         idleBlocksSincePush: 9999,
         underrunCount: 0,
         cleanBlocksSinceUnderrun: 0,
+        speechEnv: 0.16,
+        normGain: 1.0,
       };
       this.speakers.set(id, sp);
     }
@@ -680,8 +689,12 @@ class LionAudioPlaybackProcessor extends AudioWorkletProcessor {
       }
 
       let last = sp.lastSample;
+      let rawSq = 0;
+      const spGain = sp.normGain || 1.0;
       for (let i = 0; i < toRead; i++) {
-        let s = sp.ring[(sp.readPos + i) % cap];
+        const raw = sp.ring[(sp.readPos + i) % cap];
+        rawSq += raw * raw;
+        let s = raw * spGain;
         if (sp.fadeInPos < this.fadeSamples) {
           s *= (sp.fadeInPos + 1) / (this.fadeSamples + 1);
           sp.fadeInPos += 1;
@@ -690,6 +703,17 @@ class LionAudioPlaybackProcessor extends AudioWorkletProcessor {
         if (!isMuted) {
           out[i] += s;
         }
+      }
+      if (toRead > 0 && !isMuted) {
+        const blkRms = Math.sqrt(rawSq / toRead);
+        if (blkRms > 0.008) {
+          const alpha = blkRms > sp.speechEnv ? 0.015 : 0.004;
+          sp.speechEnv = sp.speechEnv + (blkRms - sp.speechEnv) * alpha;
+        }
+        const desiredNorm = sp.speechEnv > 0.008
+          ? Math.max(1.0, Math.min(1.75, 0.18 / Math.max(0.06, sp.speechEnv)))
+          : 1.0;
+        sp.normGain = spGain + (desiredNorm - spGain) * 0.04;
       }
 
       sp.readPos = (sp.readPos + toRead) % cap;
@@ -721,10 +745,13 @@ class LionAudioPlaybackProcessor extends AudioWorkletProcessor {
 
     // Scales smoothly from 1..16+ simultaneous speakers without pumping or clipping
     const targetMixGain = activeCount > 1 ? 1 / Math.pow(activeCount, 0.44) : 1.0;
-    const startGain = this.mixGain;
-    const nextGain = startGain + (targetMixGain - startGain) * 0.14;
-    this.mixGain = nextGain;
-    const gainStep = (nextGain - startGain) / Math.max(1, blockLen);
+    const startGain = this.mixGain * this.commGain;
+    const nextMixGain = this.mixGain + (targetMixGain - this.mixGain) * 0.14;
+    const nextCommGain = this.commGain + (this.targetCommGain - this.commGain) * 0.10;
+    this.mixGain = nextMixGain;
+    this.commGain = nextCommGain;
+    const endGain = nextMixGain * nextCommGain;
+    const gainStep = (endGain - startGain) / Math.max(1, blockLen);
 
     // C1-continuous soft-knee limiter (zero hard-step discontinuity/crackle on loud syllables)
     const knee = activeCount > 1 ? 0.62 : 0.72;
@@ -786,6 +813,7 @@ export class RoomAudioSfuClient {
 
   private codecMode: RoomAudioCodecMode = 'adpcm';
   private isPlaybackMuted = false;
+  private communicationBoostActive = false;
   private blockedUserIds = new Set<string>();
   private selfUserId = '';
 
@@ -958,6 +986,26 @@ export class RoomAudioSfuClient {
     this.refreshAllSpeakerGains();
   }
 
+  public setCommunicationBoost(active: boolean) {
+    const next = Boolean(active);
+    if (this.communicationBoostActive === next) return;
+    this.communicationBoostActive = next;
+    const workletGain = next ? 1.32 : 1.02;
+    if (this.playbackWorklet) {
+      try {
+        this.playbackWorklet.port.postMessage({ type: 'commBoost', gain: workletGain });
+      } catch {}
+    }
+    if (this.audioCtx && this.masterGain && this.audioCtx.state !== 'closed') {
+      const fallbackMaster = this.playbackWorkletFailed ? (next ? 1.28 : 1.02) : 1.0;
+      try {
+        this.masterGain.gain.setTargetAtTime(fallbackMaster, this.audioCtx.currentTime, 0.04);
+      } catch {
+        this.masterGain.gain.value = fallbackMaster;
+      }
+    }
+  }
+
   public setBlockedUsers(ids: Array<string | number> | undefined) {
     this.blockedUserIds = new Set((ids || []).map(String));
     this.refreshAllSpeakerGains();
@@ -1068,7 +1116,7 @@ export class RoomAudioSfuClient {
     if (this.audioCtx && !this.masterGain) {
       try {
         const mg = this.audioCtx.createGain();
-        mg.gain.value = 0.96;
+        mg.gain.value = this.playbackWorkletFailed && this.communicationBoostActive ? 1.28 : 1.0;
         mg.connect(this.audioCtx.destination);
         this.masterGain = mg;
       } catch {
@@ -1092,6 +1140,9 @@ export class RoomAudioSfuClient {
       typeof URL.createObjectURL !== 'function'
     ) {
       this.playbackWorkletFailed = true;
+      if (this.masterGain) {
+        this.masterGain.gain.value = this.communicationBoostActive ? 1.28 : 1.02;
+      }
       this.flushPendingWorkletFramesToFallback();
       return;
     }
@@ -1114,7 +1165,11 @@ export class RoomAudioSfuClient {
         });
         node.connect(this.masterGain || ctx.destination);
         this.playbackWorklet = node;
+        if (this.masterGain) {
+          this.masterGain.gain.value = 1.0;
+        }
         node.port.postMessage({ type: 'muteAll', muted: this.isPlaybackMuted });
+        node.port.postMessage({ type: 'commBoost', gain: this.communicationBoostActive ? 1.32 : 1.02 });
 
         // Flush queued frames received while addModule() was loading (prevents path-switch overlap)
         const queued = this.pendingWorkletFrames;
@@ -1144,6 +1199,9 @@ export class RoomAudioSfuClient {
         }
       } catch {
         this.playbackWorkletFailed = true;
+        if (this.masterGain) {
+          this.masterGain.gain.value = this.communicationBoostActive ? 1.28 : 1.02;
+        }
         this.flushPendingWorkletFramesToFallback();
       } finally {
         this.playbackWorkletLoading = null;

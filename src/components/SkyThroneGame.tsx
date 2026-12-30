@@ -366,6 +366,7 @@ const SkyThroneGameInner: React.FC<SkyThroneGameProps> = ({
   useEffect(() => {
     mountedRef.current = true;
     const pingId = window.setInterval(() => {
+      if (document.hidden) return;
       setPingMs(24 + Math.floor(Math.random() * 19));
     }, 5200);
 
@@ -922,7 +923,7 @@ const SkyThroneGameInner: React.FC<SkyThroneGameProps> = ({
     holdIntervalRef.current = window.setInterval(() => {
       const pct = Math.min(100, ((Date.now() - startedAt) / 620) * 100);
       setHoldProgress(pct);
-    }, 35);
+    }, 60);
     holdTimerRef.current = window.setTimeout(() => {
       holdTriggeredAutoRef.current = true;
       clearHoldTimers();

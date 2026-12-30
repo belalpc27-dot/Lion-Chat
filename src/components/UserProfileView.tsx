@@ -30,7 +30,7 @@ import {
 import { HonorMedalEmblem } from './HonorMedalEmblem.tsx';
 import { StaffRoleBadge, resolveUserDisplayStaffBadges } from './StaffRoleBadge.tsx';
 import { IdBadgeChip } from './IdBadgeChip.tsx';
-import { GIFTS_CATALOG } from './GiftSheet.tsx';
+import { GIFTS_CATALOG } from '../data/giftsCatalog.ts';
 import { GiftSvgArt } from './GiftSvgArt.tsx';
 import { CountryFlagBadge } from './CountryFlagDisplay.tsx';
 import { useAppI18n } from '../utils/i18n.tsx';

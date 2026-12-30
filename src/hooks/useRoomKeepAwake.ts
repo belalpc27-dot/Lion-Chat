@@ -1,10 +1,15 @@
 import { useEffect, useRef } from 'react';
+import { getAuthToken } from '../utils/authToken.ts';
+import { getApiServerOrigin } from '../utils/capacitorOrigin.ts';
 
 interface LionNativeRoomBridge {
   setKeepScreenOn?: (keepOn: boolean) => void;
   setVoiceRoomAudioMode?: (active: boolean, speakerOn: boolean) => void;
+  setVoiceRoomMicActive?: (micActive: boolean) => void;
   startRoomService?: (roomName: string) => void;
   stopRoomService?: () => void;
+  setActiveRoomSession?: (roomId: string, userId: string, apiBaseUrl: string, authToken: string) => void;
+  clearActiveRoomSession?: () => void;
 }
 
 declare global {
@@ -15,6 +20,43 @@ declare global {
 
 export function hasNativeRoomBridge(): boolean {
   return typeof window !== 'undefined' && Boolean(window.LionNativeRoom);
+}
+
+let micReassertTimerA: ReturnType<typeof setTimeout> | null = null;
+let micReassertTimerB: ReturnType<typeof setTimeout> | null = null;
+
+export function syncNativeVoiceMicActive(micActive: boolean): void {
+  if (micReassertTimerA) {
+    clearTimeout(micReassertTimerA);
+    micReassertTimerA = null;
+  }
+  if (micReassertTimerB) {
+    clearTimeout(micReassertTimerB);
+    micReassertTimerB = null;
+  }
+  try {
+    window.LionNativeRoom?.setVoiceRoomMicActive?.(micActive);
+    if (micActive) {
+      micReassertTimerA = setTimeout(() => {
+        micReassertTimerA = null;
+        try {
+          window.LionNativeRoom?.setVoiceRoomMicActive?.(true);
+        } catch {
+          // Ignore bridge errors
+        }
+      }, 250);
+      micReassertTimerB = setTimeout(() => {
+        micReassertTimerB = null;
+        try {
+          window.LionNativeRoom?.setVoiceRoomMicActive?.(true);
+        } catch {
+          // Ignore bridge errors
+        }
+      }, 800);
+    }
+  } catch {
+    // Ignore bridge errors on unsupported environments
+  }
 }
 
 function setNativeKeepScreenOn(keepOn: boolean): void {
@@ -28,6 +70,24 @@ function setNativeKeepScreenOn(keepOn: boolean): void {
 function setNativeVoiceRoomAudioMode(active: boolean, speakerOn: boolean): void {
   try {
     window.LionNativeRoom?.setVoiceRoomAudioMode?.(active, speakerOn);
+  } catch {
+    // Ignore bridge errors on unsupported environments
+  }
+}
+
+function syncNativeActiveRoomSession(roomId?: string | number, userId?: string | number): void {
+  try {
+    if (roomId !== undefined && roomId !== null && userId !== undefined && userId !== null) {
+      const rId = String(roomId).trim();
+      const uId = String(userId).trim();
+      if (rId && uId && uId !== '0') {
+        const apiOrigin = getApiServerOrigin();
+        const token = getAuthToken() || '';
+        window.LionNativeRoom?.setActiveRoomSession?.(rId, uId, apiOrigin, token);
+        return;
+      }
+    }
+    window.LionNativeRoom?.clearActiveRoomSession?.();
   } catch {
     // Ignore bridge errors on unsupported environments
   }
@@ -48,9 +108,15 @@ function setNativeRoomService(active: boolean, roomName?: string): void {
 /**
  * Keeps the screen awake (Wake Lock API on web/PWA + FLAG_KEEP_SCREEN_ON on Android APK)
  * and manages the Android Foreground Service while the user is inside a voice room.
- * Automatically releases both when leaving the room or unmounting.
+ * Automatically shares the active room session with the native bridge so swiping the
+ * app away from Android Recents immediately vacates the room & mic seat on the server.
  */
-export function useRoomKeepAwake(isInRoom: boolean, roomName?: string): void {
+export function useRoomKeepAwake(
+  isInRoom: boolean,
+  roomName?: string,
+  roomId?: string | number,
+  userId?: string | number
+): void {
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const serviceStartedRef = useRef(false);
 
@@ -58,6 +124,7 @@ export function useRoomKeepAwake(isInRoom: boolean, roomName?: string): void {
     if (!isInRoom) {
       setNativeKeepScreenOn(false);
       setNativeVoiceRoomAudioMode(false, false);
+      syncNativeActiveRoomSession(undefined, undefined);
       if (serviceStartedRef.current) {
         setNativeRoomService(false);
         serviceStartedRef.current = false;
@@ -73,6 +140,7 @@ export function useRoomKeepAwake(isInRoom: boolean, roomName?: string): void {
     let cancelled = false;
     setNativeKeepScreenOn(true);
     setNativeVoiceRoomAudioMode(true, true);
+    syncNativeActiveRoomSession(roomId, userId);
     setNativeRoomService(true, roomName);
     serviceStartedRef.current = true;
 
@@ -105,6 +173,7 @@ export function useRoomKeepAwake(isInRoom: boolean, roomName?: string): void {
       if (document.visibilityState === 'visible') {
         setNativeKeepScreenOn(true);
         setNativeVoiceRoomAudioMode(true, true);
+        syncNativeActiveRoomSession(roomId, userId);
         void acquireWebWakeLock();
       }
     };
@@ -121,12 +190,13 @@ export function useRoomKeepAwake(isInRoom: boolean, roomName?: string): void {
       }
       setNativeKeepScreenOn(false);
     };
-  }, [isInRoom, roomName]);
+  }, [isInRoom, roomName, roomId, userId]);
 
   useEffect(() => {
     return () => {
       setNativeKeepScreenOn(false);
       setNativeVoiceRoomAudioMode(false, false);
+      syncNativeActiveRoomSession(undefined, undefined);
       if (serviceStartedRef.current) {
         setNativeRoomService(false);
         serviceStartedRef.current = false;

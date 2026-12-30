@@ -860,12 +860,29 @@ export const SkyThroneVfxCanvas = forwardRef<
 
     let rafId = 0;
     let lastTs = performance.now();
+    let lastIdleDrawAt = 0;
+    let isHidden = typeof document !== 'undefined' ? document.hidden : false;
     const goldDustStamp = getGlowSprite('#FEF08A');
+    const popupGradCache = new Map<string, CanvasGradient>();
+
+    const getPopupGradient = (color: string) => {
+      let grad = popupGradCache.get(color);
+      if (!grad) {
+        grad = ctx.createLinearGradient(0, -15, 0, 15);
+        grad.addColorStop(0, '#FFFFFF');
+        grad.addColorStop(0.28, '#FEF08A');
+        grad.addColorStop(0.62, color);
+        grad.addColorStop(1, '#B45309');
+        popupGradCache.set(color, grad);
+      }
+      return grad;
+    };
 
     const frame = (ts: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
-      lastTs = ts;
-      const { w, h } = sizeRef.current;
+      if (isHidden) {
+        rafId = 0;
+        return;
+      }
 
       const hasActiveFx =
         particlesRef.current.length > 0 ||
@@ -873,6 +890,18 @@ export const SkyThroneVfxCanvas = forwardRef<
         lightningsRef.current.length > 0 ||
         projectilesRef.current.length > 0 ||
         textsRef.current.length > 0;
+
+      // When completely idle (ambient dust motes only), pace smoothly at ~30fps
+      // and snap immediately back to full 60fps whenever any VFX is active.
+      if (!hasActiveFx && ts - lastIdleDrawAt < 32) {
+        rafId = requestAnimationFrame(frame);
+        return;
+      }
+      lastIdleDrawAt = ts;
+
+      const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
+      lastTs = ts;
+      const { w, h } = sizeRef.current;
 
       ctx.clearRect(0, 0, w, h);
 
@@ -1332,27 +1361,20 @@ export const SkyThroneVfxCanvas = forwardRef<
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
 
-          // Soft elevated drop shadow
-          ctx.shadowColor = 'rgba(18, 4, 32, 0.85)';
-          ctx.shadowBlur = 10;
-          ctx.shadowOffsetY = 4;
+          ctx.lineJoin = 'round';
+
+          // Soft elevated drop shadow using crisp offset stroke (avoids costly software shadowBlur on mobile GPUs)
+          ctx.lineWidth = 5.4;
+          ctx.strokeStyle = 'rgba(18, 4, 32, 0.52)';
+          ctx.strokeText(ft.text, 0, 3.5);
 
           // Thin razor-crisp dark obsidian bevel stroke (replaces clunky thick brown outline)
           ctx.lineWidth = 3.2;
-          ctx.lineJoin = 'round';
           ctx.strokeStyle = 'rgba(32, 10, 4, 0.94)';
           ctx.strokeText(ft.text, 0, 0);
 
-          ctx.shadowBlur = 0;
-          ctx.shadowOffsetY = 0;
-
-          // Brushed 24K sunlit metallic gradient face
-          const textGrad = ctx.createLinearGradient(0, -15, 0, 15);
-          textGrad.addColorStop(0, '#FFFFFF');
-          textGrad.addColorStop(0.28, '#FEF08A');
-          textGrad.addColorStop(0.62, ft.color);
-          textGrad.addColorStop(1, '#B45309');
-          ctx.fillStyle = textGrad;
+          // Cached brushed 24K sunlit metallic gradient face
+          ctx.fillStyle = getPopupGradient(ft.color);
           ctx.fillText(ft.text, 0, 0);
           ctx.restore();
           return true;
@@ -1362,9 +1384,27 @@ export const SkyThroneVfxCanvas = forwardRef<
       rafId = requestAnimationFrame(frame);
     };
 
-    rafId = requestAnimationFrame(frame);
+    const onVisibilityChange = () => {
+      isHidden = document.hidden;
+      if (isHidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        lastTs = performance.now();
+        lastIdleDrawAt = 0;
+        rafId = requestAnimationFrame(frame);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    if (!isHidden) {
+      rafId = requestAnimationFrame(frame);
+    }
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       ro.disconnect();
     };
   }, []);

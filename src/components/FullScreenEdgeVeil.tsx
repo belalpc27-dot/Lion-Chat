@@ -78,7 +78,12 @@ export const FullScreenEdgeVeil: React.FC<FullScreenEdgeVeilProps> = ({
   initialOpacity,
   className = '',
 }) => {
-  const allowEdgeBlur = useMemo(() => getDevicePerfTier() !== 'low', []);
+  const allowEdgeBlur = useMemo(() => {
+    if (typeof document !== 'undefined' && document.documentElement?.classList?.contains('is-native-webview')) {
+      return false;
+    }
+    return getDevicePerfTier() !== 'low';
+  }, []);
 
   const vignetteBg = useMemo(() => {
     const centerDark = (0.08 * strength).toFixed(3);
