@@ -86,6 +86,10 @@ jobs:
           du -sh dist
 
       - name: Assemble Capacitor Android project with bundled dist/
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 1.0.${{ github.run_number }}
+          USE_RELEASE_KEYSTORE: ${{ steps.keystore_check.outputs.enabled }}
         run: |
           mkdir -p /tmp/cap-build/public
           cp capacitor.config.json /tmp/cap-build/
@@ -102,17 +106,45 @@ jobs:
           node scripts/prepare-capacitor-android.mjs
           npx cap sync android
 
+      - name: Decode permanent Android release keystore
+        if: steps.keystore_check.outputs.enabled == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        working-directory: /tmp/cap-build/android
+        run: |
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > app/release.jks
+          test -s app/release.jks
+          keytool -list -keystore app/release.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" > /dev/null
+
       - name: Build Fast Release APK (Ready to install directly on Android)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         working-directory: /tmp/cap-build/android
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
       - name: Print APK SHA-1 & SHA-256 for Firebase Native Google Sign-In
+        env:
+          KEYSTORE_ENABLED: ${{ steps.keystore_check.outputs.enabled }}
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 1.0.${{ github.run_number }}
         run: |
           CERT_INFO="$(keytool -printcert -jarfile /tmp/cap-build/android/app/build/outputs/apk/release/app-release.apk 2>/dev/null | grep -E 'SHA1:|SHA256:' || true)"
           echo "$CERT_INFO"
           {
+            echo "### Android Build Info"
+            echo "- Version: \`$VERSION_NAME\` (\`versionCode $VERSION_CODE\`)"
+            if [ "$KEYSTORE_ENABLED" = "true" ]; then
+              echo "- Signing: **Permanent release keystore** (supports in-place updates over previous signed builds)"
+            else
+              echo "- Signing: **Temporary debug keystore fallback** (add the 4 ANDROID_KEYSTORE/KEY secrets in GitHub Settings to enable in-place updates)"
+            fi
+            echo ""
             echo "### APK Signing Fingerprints (for Firebase Android OAuth)"
             echo '```'
             echo "$CERT_INFO"
@@ -131,19 +163,12 @@ jobs:
       - name: Build Signed Release AAB (Optional - when Play Store keystore secrets are added)
         if: steps.keystore_check.outputs.enabled == 'true'
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         working-directory: /tmp/cap-build/android
         run: |
-          echo "$KEYSTORE_B64" | base64 -d > app/release.jks
-          ./gradlew bundleRelease --no-daemon \
-            -Pandroid.injected.signing.store.file="$(pwd)/app/release.jks" \
-            -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
-            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$KEY_PASS"
-          rm -f app/release.jks
+          ./gradlew bundleRelease --no-daemon
 
       - name: Upload Play Store AAB artifact
         if: steps.keystore_check.outputs.enabled == 'true'
@@ -152,3 +177,7 @@ jobs:
           name: LionChat-GooglePlay-AAB
           path: /tmp/cap-build/android/app/build/outputs/bundle/release/app-release.aab
           retention-days: 30
+
+      - name: Clean up temporary keystore file
+        if: always()
+        run: rm -f /tmp/cap-build/android/app/release.jks

@@ -2820,7 +2820,7 @@ async function startServer() {
       res.setHeader("Access-Control-Allow-Credentials", "true");
       res.setHeader(
         "Access-Control-Allow-Headers",
-        "Content-Type, Authorization, Range, X-Device-Id, X-Requested-With, X-Idempotency-Key, X-Actor-Name, X-Track-Title, X-Track-Id, X-File-Ext, X-Queue-Only"
+        "Content-Type, Authorization, Range, X-Device-Id, X-Requested-With, X-Idempotency-Key, X-Actor-Name, X-Track-Title, X-Track-Id, X-File-Ext, X-Queue-Only, X-Total-Size, X-Is-Final, X-Duration-Sec, X-Stream-Token, X-Chunk-Offset"
       );
       res.setHeader(
         "Access-Control-Expose-Headers",
@@ -13633,7 +13633,13 @@ async function startServer() {
         );
 
         const now = Date.now();
-        const headerTrackId = String(req.headers["x-track-id"] || "").trim().slice(0, 120);
+        let headerTrackId = "";
+        try {
+          const rawTrackId = String(req.headers["x-track-id"] || "").trim();
+          headerTrackId = (rawTrackId ? decodeURIComponent(rawTrackId) : "").trim().slice(0, 120);
+        } catch {
+          headerTrackId = String(req.headers["x-track-id"] || "").trim().slice(0, 120);
+        }
         const trackId = headerTrackId || `relay-${now}-${crypto.randomBytes(3).toString("hex")}`;
         const streamToken = crypto.randomBytes(10).toString("hex");
         const audioUrl = `/api/rooms/${roomId}/music/stream/${streamToken}`;
@@ -13835,7 +13841,13 @@ async function startServer() {
       );
 
       const now = Date.now();
-      const headerTrackId = String(req.headers["x-track-id"] || "").trim().slice(0, 120);
+      let headerTrackId = "";
+      try {
+        const rawTrackId = String(req.headers["x-track-id"] || "").trim();
+        headerTrackId = (rawTrackId ? decodeURIComponent(rawTrackId) : "").trim().slice(0, 120);
+      } catch {
+        headerTrackId = String(req.headers["x-track-id"] || "").trim().slice(0, 120);
+      }
       const trackId = headerTrackId || `relay-${now}-${crypto.randomBytes(3).toString("hex")}`;
       const streamToken = crypto.randomBytes(10).toString("hex");
       const audioUrl = `/api/rooms/${roomId}/music/stream/${streamToken}`;

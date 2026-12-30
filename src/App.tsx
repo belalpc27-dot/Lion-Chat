@@ -184,8 +184,8 @@ function sanitizeCustomButtonsList(list: any[]): any[] {
 const DEFAULT_ROOM_BACKGROUND = '/assets/aistudio/image_d579b94b.webp';
 const SearchModal = lazy(() => import('./components/SearchModal.tsx').then((m) => ({ default: m.SearchModal })));
 import { HomeScreen } from './components/HomeScreen.tsx';
-const MessagesScreen = lazy(() => import('./components/MessagesScreen.tsx').then((m) => ({ default: m.MessagesScreen })));
-const ProfileScreen = lazy(() => import('./components/ProfileScreen.tsx').then((m) => ({ default: m.ProfileScreen })));
+import { MessagesScreen } from './components/MessagesScreen.tsx';
+import { ProfileScreen } from './components/ProfileScreen.tsx';
 import { LoginScreen } from './components/LoginScreen.tsx';
 import { RoomAudioSfuClient, detectOpusWebCodecsSupport } from './utils/roomAudioSfu.ts';
 import { CloudflareRoomAudioClient, type SfuPublisherInfo } from './utils/cloudflareRoomAudio.ts';
@@ -327,7 +327,7 @@ import { resolveFamilyImageSrc } from './utils/familyImages.ts';
 import { evaluateUserHonorMedals, getMedalTierArtwork, HONOR_MEDALS_CATALOG } from './data/honorMedalsCatalog.ts';
 import { HonorMedalEmblem } from './components/HonorMedalEmblem.tsx';
 const EditProfileScreen = lazy(() => import('./components/EditProfileScreen.tsx').then((m) => ({ default: m.EditProfileScreen })));
-const MomentsScreen = lazy(() => import('./components/MomentsScreen.tsx').then((m) => ({ default: m.MomentsScreen })));
+import { MomentsScreen } from './components/MomentsScreen.tsx';
 const NotificationsModal = lazy(() => import('./components/NotificationsModal.tsx').then((m) => ({ default: m.NotificationsModal })));
 const ReportModal = lazy(() => import('./components/ReportModal.tsx').then((m) => ({ default: m.ReportModal })));
 const ReferralModal = lazy(() => import('./components/ReferralModal.tsx').then((m) => ({ default: m.ReferralModal })));
@@ -3062,16 +3062,20 @@ export default function App() {
     });
     return () => cancelAnimationFrame(rafId);
   }, [currentPage, activeRoom, isRoomMinimized, selectedGame]);
-  // Warm core lazy pages & modals sequentially during idle time so first tap after fresh Android install never freezes
+  // Warm secondary lazy modals/pages gently during true idle time without competing with first user taps
   useEffect(() => {
     if (!isLoggedIn) return;
     let cancelled = false;
     let timerId: number | null = null;
     let idleId: number | null = null;
+    let lastInteractionAt = Date.now();
+    const markInteraction = () => {
+      lastInteractionAt = Date.now();
+    };
+    window.addEventListener('pointerdown', markInteraction, { passive: true });
+    window.addEventListener('keydown', markInteraction, { passive: true });
+
     const loaders: Array<() => Promise<unknown>> = [
-      () => import('./components/MessagesScreen.tsx'),
-      () => import('./components/ProfileScreen.tsx'),
-      () => import('./components/MomentsScreen.tsx'),
       () => import('./components/SearchModal.tsx'),
       () => import('./components/WalletBalanceModal.tsx'),
       () => import('./components/StoreModal.tsx'),
@@ -3093,23 +3097,30 @@ export default function App() {
         if (cancelled) return;
         const runOne = () => {
           if (cancelled || idx >= loaders.length) return;
+          // Yield immediately if the user just tapped/interacted so opening pages stays instant
+          if (Date.now() - lastInteractionAt < 900) {
+            scheduleNext(450);
+            return;
+          }
           const loader = loaders[idx++];
           Promise.resolve()
             .then(loader)
             .catch(() => {})
-            .finally(() => scheduleNext(120));
+            .finally(() => scheduleNext(320));
         };
         const ric = (window as any).requestIdleCallback;
         if (typeof ric === 'function') {
-          idleId = ric(runOne, { timeout: 600 });
+          idleId = ric(runOne, { timeout: 2500 });
         } else {
           runOne();
         }
       }, delayMs);
     };
-    scheduleNext(350);
+    scheduleNext(1500);
     return () => {
       cancelled = true;
+      window.removeEventListener('pointerdown', markInteraction);
+      window.removeEventListener('keydown', markInteraction);
       if (timerId !== null) window.clearTimeout(timerId);
       const cic = (window as any).cancelIdleCallback;
       if (idleId !== null && typeof cic === 'function') cic(idleId);
@@ -8324,7 +8335,8 @@ export default function App() {
 
       const ext = (trk.name.split('.').pop() || 'mp3').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp3';
       const cleanTitle = (trk.title || trk.name).replace(/\.[a-z0-9]{2,5}$/i, '').trim() || 'مقطع موسيقي';
-      const mime = trk.type || 'audio/mpeg';
+      const rawMime = String(trk.type || '').trim().toLowerCase();
+      const mime = /^(audio|video)\/[a-z0-9.+-]+$/.test(rawMime) ? rawMime : 'application/octet-stream';
       let streamToken = '';
       let streamStartedInUi = false;
 
@@ -8343,7 +8355,7 @@ export default function App() {
                 'Content-Type': mime,
                 'x-actor-name': encodeURIComponent(curUser.name || 'المتحدث'),
                 'x-track-title': encodeURIComponent(cleanTitle),
-                'x-track-id': trackId,
+                'x-track-id': encodeURIComponent(trackId),
                 'x-file-ext': ext,
                 'x-total-size': String(chunk.totalSize),
                 'x-is-final': chunk.isFinal ? '1' : '0',
@@ -8409,9 +8421,14 @@ export default function App() {
       if (err?.name === 'AbortError' || abortController.signal.aborted || gen !== relayTaskGenRef.current) {
         return;
       }
+      const rawErrMsg = String(err?.message || '').trim();
+      const isFetchNetworkErr =
+        /failed to fetch|networkerror|load failed|iso-8859-1|non iso-8859-1/i.test(rawErrMsg);
       const msg = err?.message === 'UNREADABLE_TRACK'
         ? 'تعذر قراءة الملف الصوتي من الجهاز'
-        : (err?.message && !err.message.startsWith('RELAY_') ? err.message : 'تعذر بث المقطع الموسيقي في الغرفة');
+        : isFetchNetworkErr
+          ? 'تعذر الاتصال بخادم البث الصوتي، تأكد من الاتصال وأعد المحاولة'
+          : (rawErrMsg && !rawErrMsg.startsWith('RELAY_') ? rawErrMsg : 'تعذر بث المقطع الموسيقي في الغرفة');
       dispatchAppToast(msg, 'error');
     } finally {
       if (activeRelayTaskRef.current?.gen === gen) {
@@ -8459,6 +8476,18 @@ export default function App() {
     await streamRelayTrackInternal(syntheticTrk, trackId, String(room.id));
   };
 
+  const makeAsciiRelayTrackId = (userId: number | string, rawId: string, size: number) => {
+    let h1 = 2166136261;
+    let h2 = 0x811c9dc5;
+    for (let i = 0; i < rawId.length; i++) {
+      const c = rawId.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 16777619);
+      h2 = Math.imul(h2 ^ (c + i), 2246822519);
+    }
+    const hex = `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}`;
+    return `relay-${userId}-${hex}-${Math.max(0, Math.trunc(size || 0)).toString(36)}`;
+  };
+
   const relayLocalTrackById = async (trackId: string, roomIdOverride?: string | number) => {
     const room = activeRoomRef.current || activeRoom;
     const curUser = userRef.current || user;
@@ -8466,7 +8495,12 @@ export default function App() {
     let localTrk = relayTrackSourceMapRef.current.get(trackId);
     if (!localTrk) {
       const cached = await loadCachedDeviceTracks();
-      const matched = cached.find((t) => `relay-${curUser.id}-${t.id}` === trackId || t.id === trackId);
+      const matched = cached.find(
+        (t) =>
+          makeAsciiRelayTrackId(curUser.id, t.id, t.size || 0) === trackId ||
+          `relay-${curUser.id}-${t.id}` === trackId ||
+          t.id === trackId
+      );
       if (matched) {
         relayTrackSourceMapRef.current.set(trackId, matched);
         localTrk = matched;
@@ -8490,7 +8524,7 @@ export default function App() {
     }
 
     const relayItems = tracks.slice(0, 30).map((trk) => {
-      const trackId = `relay-${curUser.id}-${trk.id}`;
+      const trackId = makeAsciiRelayTrackId(curUser.id, trk.id, trk.size || 0);
       relayTrackSourceMapRef.current.set(trackId, trk);
       return {
         trackId,

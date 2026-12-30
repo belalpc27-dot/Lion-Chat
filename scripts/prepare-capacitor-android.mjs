@@ -116,16 +116,45 @@ if (!manifest.includes('RoomVoiceForegroundService')) {
 
 fs.writeFileSync(manifestPath, manifest, 'utf8');
 
-// 2b. Enable fast non-debuggable release APK signing (using default debug keystore if no Play Store keystore)
+// 2b. Auto-bump versionCode/versionName and configure permanent release signing (with debug keystore fallback)
 const appGradlePath = path.join(androidDir, 'app', 'build.gradle');
 if (fs.existsSync(appGradlePath)) {
   let gradle = fs.readFileSync(appGradlePath, 'utf8');
-  if (!gradle.includes('signingConfig signingConfigs.debug')) {
+
+  const rawVersionCode = process.env.ANDROID_VERSION_CODE || process.env.GITHUB_RUN_NUMBER || '1';
+  const parsedVersionCode = Number.parseInt(rawVersionCode, 10);
+  const versionCode = Number.isFinite(parsedVersionCode) && parsedVersionCode >= 1 ? parsedVersionCode : 1;
+  const rawVersionName = (process.env.ANDROID_VERSION_NAME || `1.0.${versionCode}`).trim();
+  const versionName = rawVersionName.replace(/[^0-9A-Za-z._-]/g, '') || `1.0.${versionCode}`;
+
+  gradle = gradle.replace(/\bversionCode\s+\d+/, `versionCode ${versionCode}`);
+  gradle = gradle.replace(/\bversionName\s+["'][^"']*["']/, `versionName "${versionName}"`);
+
+  const useReleaseKeystore = process.env.USE_RELEASE_KEYSTORE === 'true';
+  if (useReleaseKeystore) {
+    if (!gradle.includes('signingConfigs {')) {
+      gradle = gradle.replace(
+        /(android\s*\{)/,
+        `$1\n    signingConfigs {\n        release {\n            storeFile file("release.jks")\n            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")\n            keyAlias System.getenv("ANDROID_KEY_ALIAS")\n            keyPassword System.getenv("ANDROID_KEY_PASSWORD")\n        }\n    }`
+      );
+    }
+    if (!gradle.includes('signingConfig signingConfigs.release') && !gradle.includes('signingConfig signingConfigs.debug')) {
+      gradle = gradle.replace(
+        /(buildTypes\s*\{\s*release\s*\{)/,
+        '$1\n            signingConfig signingConfigs.release\n            debuggable false'
+      );
+    }
+  } else if (!gradle.includes('signingConfig signingConfigs.debug') && !gradle.includes('signingConfig signingConfigs.release')) {
     gradle = gradle.replace(
       /(buildTypes\s*\{\s*release\s*\{)/,
       '$1\n            signingConfig signingConfigs.debug\n            debuggable false'
     );
   }
+
+  console.log(
+    `[prepare-capacitor-android] versionCode=${versionCode} versionName=${versionName} signing=${useReleaseKeystore ? 'release' : 'debug-fallback'}`
+  );
+
   if (!gradle.includes('noCompress')) {
     gradle = gradle.replace(
       /(android\s*\{)/,
