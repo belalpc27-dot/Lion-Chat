@@ -54,6 +54,14 @@ import {
   rollBombCrabChainCSPRNG,
   rollFishingCaptureCSPRNG,
   rollFishingCaptureMultiplierCSPRNG,
+  RSG_CRASH_GROWTH,
+  RSG_CRASH_MAX_MULT,
+  RSG_COINFLIP_MAX_FLIPS,
+  rollCrashPointCSPRNG,
+  getCoinflipMultiplier,
+  rollCoinflipSideCSPRNG,
+  getKenoPaytableRow,
+  drawKenoCSPRNG,
 } from "./server/gameEngines.ts";
 import {
   checkGameRateLimit,
@@ -1095,6 +1103,27 @@ async function startServer() {
     return out;
   }
 
+  const pendingMusicExitTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function cancelPendingMusicExitCleanup(roomId: string | number, userId?: string | number) {
+    const rIdStr = String(roomId || "").trim();
+    if (!rIdStr) return;
+    const emptyKey = `${rIdStr}:__empty__`;
+    const emptyTimer = pendingMusicExitTimers.get(emptyKey);
+    if (emptyTimer) {
+      clearTimeout(emptyTimer);
+      pendingMusicExitTimers.delete(emptyKey);
+    }
+    if (userId !== undefined && userId !== null && String(userId).trim()) {
+      const userKey = `${rIdStr}:${String(userId).trim()}`;
+      const userTimer = pendingMusicExitTimers.get(userKey);
+      if (userTimer) {
+        clearTimeout(userTimer);
+        pendingMusicExitTimers.delete(userKey);
+      }
+    }
+  }
+
   function cleanupRoomMusicOnUserExit(roomId: string | number, userId: string | number) {
     const rIdNum = Number(roomId);
     const rIdStr = String(roomId || "").trim();
@@ -1102,50 +1131,75 @@ async function startServer() {
     if (!rIdStr || isNaN(rIdNum) || typeof roomDetailsStore === "undefined") return;
     const detail = roomDetailsStore[rIdNum];
     if (!detail) return;
-
-    const now = Date.now();
-    let changed = false;
+    if (!detail.musicState && (!Array.isArray(detail.musicPlaylist) || detail.musicPlaylist.length === 0)) {
+      return;
+    }
 
     const isRoomEmpty = (getOnlineRoomCounts()[rIdStr] || 0) === 0;
-    if (isRoomEmpty) {
-      if (detail.musicState || (Array.isArray(detail.musicPlaylist) && detail.musicPlaylist.length > 0)) {
-        detail.musicState = null;
-        detail.musicPlaylist = [];
-        changed = true;
-      }
-      clearRoomMusicRelayBuffer(rIdStr);
-    } else if (uIdStr) {
-      if (Array.isArray(detail.musicPlaylist) && detail.musicPlaylist.length > 0) {
-        const beforeLen = detail.musicPlaylist.length;
-        detail.musicPlaylist = detail.musicPlaylist.filter(
-          (t: any) => String(t?.addedById || "") !== uIdStr
-        );
-        if (detail.musicPlaylist.length !== beforeLen) {
+    const timerKey = isRoomEmpty ? `${rIdStr}:__empty__` : `${rIdStr}:${uIdStr}`;
+    if (!timerKey || pendingMusicExitTimers.has(timerKey)) return;
+
+    // 20-second grace period so brief mobile WS drops / tab switches never kill live music
+    const timer = setTimeout(() => {
+      pendingMusicExitTimers.delete(timerKey);
+      const liveDetail = roomDetailsStore[rIdNum];
+      if (!liveDetail) return;
+
+      const stillEmpty = (getOnlineRoomCounts()[rIdStr] || 0) === 0;
+      const now = Date.now();
+      let changed = false;
+
+      if (stillEmpty) {
+        if (liveDetail.musicState || (Array.isArray(liveDetail.musicPlaylist) && liveDetail.musicPlaylist.length > 0)) {
+          liveDetail.musicState = null;
+          liveDetail.musicPlaylist = [];
           changed = true;
         }
-      }
-      if (detail.musicState && String(detail.musicState.addedById || "") === uIdStr) {
-        detail.musicState = null;
         clearRoomMusicRelayBuffer(rIdStr);
-        changed = true;
-      } else {
-        const activeBuf = roomMusicRelayBuffers.get(rIdStr);
-        if (activeBuf && String(activeBuf.ownerId || "") === uIdStr) {
+      } else if (uIdStr) {
+        // Check if this user reconnected to the room during the grace window
+        let userStillPresent = false;
+        for (const peer of activePeers.values()) {
+          if (String(peer.roomId) === rIdStr && String(peer.userId) === uIdStr) {
+            userStillPresent = true;
+            break;
+          }
+        }
+        if (userStillPresent) return;
+
+        if (Array.isArray(liveDetail.musicPlaylist) && liveDetail.musicPlaylist.length > 0) {
+          const beforeLen = liveDetail.musicPlaylist.length;
+          liveDetail.musicPlaylist = liveDetail.musicPlaylist.filter(
+            (t: any) => String(t?.addedById || "") !== uIdStr
+          );
+          if (liveDetail.musicPlaylist.length !== beforeLen) {
+            changed = true;
+          }
+        }
+        if (liveDetail.musicState && String(liveDetail.musicState.addedById || "") === uIdStr) {
+          liveDetail.musicState = null;
           clearRoomMusicRelayBuffer(rIdStr);
+          changed = true;
+        } else {
+          const activeBuf = roomMusicRelayBuffers.get(rIdStr);
+          if (activeBuf && String(activeBuf.ownerId || "") === uIdStr) {
+            clearRoomMusicRelayBuffer(rIdStr);
+          }
         }
       }
-    }
 
-    if (changed) {
-      (detail as any).updatedAt = now;
-      broadcastRoomEvent(rIdStr, {
-        type: "room-music-updated",
-        roomId: rIdStr,
-        musicState: detail.musicState || null,
-        musicPlaylist: Array.isArray(detail.musicPlaylist) ? detail.musicPlaylist : [],
-        serverNow: now
-      });
-    }
+      if (changed) {
+        (liveDetail as any).updatedAt = now;
+        broadcastRoomEvent(rIdStr, {
+          type: "room-music-updated",
+          roomId: rIdStr,
+          musicState: liveDetail.musicState || null,
+          musicPlaylist: Array.isArray(liveDetail.musicPlaylist) ? liveDetail.musicPlaylist : [],
+          serverNow: now
+        });
+      }
+    }, 20_000);
+    pendingMusicExitTimers.set(timerKey, timer);
   }
 
   function stopMusicIfPlayerNotSeated(roomId: string | number, detail: any): boolean {
@@ -2165,6 +2219,7 @@ async function startServer() {
           });
           setPeerRoomIndex(ws, rId);
           setPeerUserIndex(ws, uId);
+          cancelPendingMusicExitCleanup(rId, uId);
           touchHttpRoomPresence(rId, {
             id: isNaN(Number(uId)) ? uId : Number(uId),
             name: userName,
@@ -2321,15 +2376,7 @@ async function startServer() {
         }
 
         else if (data.type === "fruit-bet" || data.type === "bear-bet" || data.type === "fruit-grid-bet") {
-          const sender = activePeers.get(ws);
-          const recorded = recordGameRoundBet(data, sender);
-          const payload = recorded || {
-            ...data,
-            userName: data.userName || sender?.userName || 'لاعب',
-            userAvatar: data.userAvatar || sender?.userAvatar || undefined,
-          };
-          // Serialize once and broadcast to ALL connected users with backpressure guard
-          broadcastGlobalWs(payload);
+          // Ignored on raw WebSocket: verified bet feed broadcasts are emitted exclusively by POST /api/games/:gameKey/bet after SQLite coin lock.
         }
 
         else if (data.type === "room-gift") {
@@ -2935,6 +2982,9 @@ async function startServer() {
     { id: "bear_feast", name: "وليمة الدب 🐻", image: "/assets/games/bear_feast_cover.webp" },
     { id: "fishing", name: "صيد السمك ⚓", image: "" },
     { id: "fruit77", name: "Fruit77", image: "" },
+    { id: "rsg_crash", name: "كراش 🚀", image: "/rsg-games/crash_icon.png" },
+    { id: "rsg_coinflip", name: "العملة 🪙", image: "/rsg-games/coinflip_icon.png" },
+    { id: "rsg_keno", name: "كينو 🎱", image: "/rsg-games/keno_icon.png" },
   ];
   let customButtonsStore: any[] = [...DEFAULT_ORIGINAL_BUTTONS];
   let slotsJackpotPoolStore: number = 1548340855;
@@ -5672,6 +5722,16 @@ async function startServer() {
                 image: "/assets/games/slots_spin_cover.jpg",
               });
             }
+            const rsgDefaults = [
+              { id: "rsg_crash", name: "كراش 🚀", image: "/rsg-games/crash_icon.png" },
+              { id: "rsg_coinflip", name: "العملة 🪙", image: "/rsg-games/coinflip_icon.png" },
+              { id: "rsg_keno", name: "كينو 🎱", image: "/rsg-games/keno_icon.png" },
+            ];
+            for (const g of rsgDefaults) {
+              if (!filtered.some((b: any) => b && b.id === g.id)) {
+                filtered.push(g);
+              }
+            }
             customButtonsStore = filtered.length > 0 ? filtered : [...DEFAULT_ORIGINAL_BUTTONS];
           }
           if (typeof parsed.slotsJackpotPoolStore === "number" && parsed.slotsJackpotPoolStore > 0) {
@@ -6107,7 +6167,7 @@ async function startServer() {
 
   // Helper to record ONLY server-verified game stats into the daily leaderboards
   function recordVerifiedGameLeaderboardStat(
-    gameKey: 'fruit-grid' | 'bear-feast' | 'fruit77' | 'slots-spin',
+    gameKey: 'fruit-grid' | 'bear-feast' | 'fruit77' | 'slots-spin' | 'rsg-crash' | 'rsg-coinflip' | 'rsg-keno',
     userId: number,
     betAmount: number,
     winAmount: number
@@ -6185,10 +6245,11 @@ async function startServer() {
   }
 
   // Server-authoritative game bet lock (CSPRNG + atomic debit + single payout)
-  app.post("/api/games/:gameKey/bet", (req, res) => {
+  app.post("/api/games/:gameKey/bet", (req, res, next) => {
+    const gameKey = String(req.params.gameKey || '').trim();
+    if (gameKey.startsWith('rsg-')) return next();
     const caller = getVerifiedCaller(req);
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
-    const gameKey = String(req.params.gameKey || '').trim();
     if (gameKey !== 'bear-feast' && gameKey !== 'fruit77' && gameKey !== 'fruit-grid') {
       return res.status(400).json({ error: "اللعبة غير صالحة" });
     }
@@ -6514,135 +6575,136 @@ async function startServer() {
     const endpoint = "/api/games/sky-throne/spin";
 
     try {
-      const cached = economyDb.getCachedIdempotency(idemKey, Number(caller.id), endpoint);
-      if (cached !== null) return res.json(cached);
-
       const uid = Number(caller.id);
       const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
       const userEntry = idx !== -1 ? registeredUsersStore[idx] : null;
       const seedCoins = getUserSeedCoins(userEntry?.user || caller);
       const seedDiamonds = getUserSeedDiamonds(userEntry?.user || caller);
 
-      const session = economyDb.getSkyThroneSession(uid);
-      const inFS = session.active && session.remaining > 0;
-      const baseBet = inFS ? session.baseBet : requestedBaseBet;
-      const anteBet = inFS ? session.anteBet : requestedAnte;
-
-      if (!ST_BET_STEPS.includes(baseBet)) {
-        return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
-      }
-      if (inFS && buyBonus) {
-        return res.status(400).json({ error: "لا يمكن شراء ميزة أثناء الجولات المجانية" });
-      }
-
-      const spinCost = inFS
-        ? 0
-        : buyBonus
-        ? Math.floor(baseBet * ST_BUY_FREE_SPINS_MULT)
-        : anteBet
-        ? Math.floor(baseBet * ST_ANTE_BET_FACTOR)
-        : baseBet;
-
-      const replay = simulateSkyThroneSpinCSPRNG({
-        baseBet,
-        isFreeSpins: inFS,
-        anteBet,
-        isBuyFeature: !inFS && buyBonus,
-        currentGlobalMultiplier: inFS ? session.globalMultiplier : 0,
-      });
-
-      let creditNow = 0;
-      let fsFinished = false;
-      let fsTotalPaid = 0;
-      let nextSession = { ...session };
-
-      if (inFS) {
-        const nextPending = session.pendingPayout + replay.roundWin;
-        const nextRemaining = session.remaining - 1 + replay.freeSpinsRetriggered;
-        if (nextRemaining <= 0) {
-          fsFinished = true;
-          fsTotalPaid = nextPending;
-          creditNow = nextPending;
-          nextSession = {
-            userId: uid,
-            active: false,
-            remaining: 0,
-            baseBet,
-            anteBet,
-            globalMultiplier: 0,
-            pendingPayout: 0,
-            totalSpins: session.totalSpins + 1,
-            updatedAt: Date.now(),
-          };
-        } else {
-          nextSession = {
-            userId: uid,
-            active: true,
-            remaining: nextRemaining,
-            baseBet,
-            anteBet,
-            globalMultiplier: replay.newGlobalMultiplier,
-            pendingPayout: nextPending,
-            totalSpins: session.totalSpins + 1,
-            updatedAt: Date.now(),
-          };
-        }
-      } else {
-        creditNow = replay.roundWin;
-        if (replay.freeSpinsTriggered > 0) {
-          nextSession = {
-            userId: uid,
-            active: true,
-            remaining: replay.freeSpinsTriggered,
-            baseBet,
-            anteBet,
-            globalMultiplier: 0,
-            pendingPayout: 0,
-            totalSpins: session.totalSpins + 1,
-            updatedAt: Date.now(),
-          };
-        } else {
-          nextSession.totalSpins = session.totalSpins + 1;
-        }
-      }
-
-      const tx = economyDb.executeAtomicGameOps({
+      const atomic = economyDb.executeSkyThroneSpinAtomic({
         userId: uid,
-        debitAmount: spinCost,
-        creditAmount: creditNow,
-        gameKey: 'sky-throne',
-        debitReason: buyBonus ? 'game_bet:sky-throne:buy_fs' : 'game_bet:sky-throne',
-        creditReason: fsFinished ? 'game_win:sky-throne:free_spins' : 'game_win:sky-throne',
-        refId: idemKey,
         idempotencyKey: idemKey,
         endpoint,
         seedCoins,
         seedDiamonds,
-        meta: { baseBet, anteBet, inFS, buyBonus, roundWin: replay.roundWin, fsTotalPaid },
-      });
-      if (tx.replayed && tx.cachedResponse) return res.json(tx.cachedResponse);
+        resolveSpin: (session) => {
+          const inFS = session.active && session.remaining > 0;
+          const baseBet = inFS ? session.baseBet : requestedBaseBet;
+          const anteBet = inFS ? session.anteBet : requestedAnte;
 
-      economyDb.saveSkyThroneSession(nextSession);
+          if (!ST_BET_STEPS.includes(baseBet)) {
+            throw Object.assign(new Error("قيمة الرهان غير صالحة"), { status: 400, code: "INVALID_AMOUNT" });
+          }
+          if (inFS && buyBonus) {
+            throw Object.assign(new Error("لا يمكن شراء ميزة أثناء الجولات المجانية"), { status: 400, code: "INVALID_STATE" });
+          }
+
+          const spinCost = inFS
+            ? 0
+            : buyBonus
+            ? Math.floor(baseBet * ST_BUY_FREE_SPINS_MULT)
+            : anteBet
+            ? Math.floor(baseBet * ST_ANTE_BET_FACTOR)
+            : baseBet;
+
+          const replay = simulateSkyThroneSpinCSPRNG({
+            baseBet,
+            isFreeSpins: inFS,
+            anteBet,
+            isBuyFeature: !inFS && buyBonus,
+            currentGlobalMultiplier: inFS ? session.globalMultiplier : 0,
+          });
+
+          let creditNow = 0;
+          let fsFinished = false;
+          let fsTotalPaid = 0;
+          let nextSession = { ...session };
+
+          if (inFS) {
+            const nextPending = session.pendingPayout + replay.roundWin;
+            const nextRemaining = session.remaining - 1 + replay.freeSpinsRetriggered;
+            if (nextRemaining <= 0) {
+              fsFinished = true;
+              fsTotalPaid = nextPending;
+              creditNow = nextPending;
+              nextSession = {
+                userId: uid,
+                active: false,
+                remaining: 0,
+                baseBet,
+                anteBet,
+                globalMultiplier: 0,
+                pendingPayout: 0,
+                totalSpins: session.totalSpins + 1,
+                updatedAt: Date.now(),
+              };
+            } else {
+              nextSession = {
+                userId: uid,
+                active: true,
+                remaining: nextRemaining,
+                baseBet,
+                anteBet,
+                globalMultiplier: replay.newGlobalMultiplier,
+                pendingPayout: nextPending,
+                totalSpins: session.totalSpins + 1,
+                updatedAt: Date.now(),
+              };
+            }
+          } else {
+            creditNow = replay.roundWin;
+            if (replay.freeSpinsTriggered > 0) {
+              nextSession = {
+                userId: uid,
+                active: true,
+                remaining: replay.freeSpinsTriggered,
+                baseBet,
+                anteBet,
+                globalMultiplier: 0,
+                pendingPayout: 0,
+                totalSpins: session.totalSpins + 1,
+                updatedAt: Date.now(),
+              };
+            } else {
+              nextSession.totalSpins = session.totalSpins + 1;
+            }
+          }
+
+          return {
+            debitAmount: spinCost,
+            creditAmount: creditNow,
+            debitReason: buyBonus ? 'game_bet:sky-throne:buy_fs' : 'game_bet:sky-throne',
+            creditReason: fsFinished ? 'game_win:sky-throne:free_spins' : 'game_win:sky-throne',
+            meta: { baseBet, anteBet, inFS, buyBonus, roundWin: replay.roundWin, fsTotalPaid },
+            nextSession,
+            payloadWithoutWallet: {
+              status: "ok",
+              replay,
+              inFreeSpins: inFS,
+              spinCost,
+              baseBet,
+              anteBet,
+              fsFinished,
+              fsTotalPaid,
+              session: nextSession,
+            },
+          };
+        },
+      });
+
+      if (atomic.replayed && atomic.cachedResponse) return res.json(atomic.cachedResponse);
 
       if (idx !== -1) {
-        syncWalletToUserEntry(registeredUsersStore[idx], tx.wallet);
+        syncWalletToUserEntry(registeredUsersStore[idx], atomic.wallet);
         registeredUsersStore[idx] = normalizeUserEntry(registeredUsersStore[idx]);
         scheduleLocalBackup(1200);
         broadcastUserWalletEvent(registeredUsersStore[idx].user);
       }
 
       const responsePayload = {
-        status: "ok",
-        replay,
-        inFreeSpins: inFS,
-        spinCost,
-        baseBet,
-        anteBet,
-        fsFinished,
-        fsTotalPaid,
-        session: nextSession,
-        balance: tx.wallet.coins,
-        walletVersion: tx.wallet.version,
+        ...atomic.payloadWithoutWallet!,
+        balance: atomic.wallet.coins,
+        walletVersion: atomic.wallet.version,
       };
       economyDb.saveIdempotency(idemKey, uid, endpoint, responsePayload);
       res.json(responsePayload);
@@ -6677,6 +6739,9 @@ async function startServer() {
     const uid = Number(caller.id);
     if (!enforceGameRateLimit(res, uid, 'fishing')) return;
 
+    const stepIdRaw = getRequestIdemKey(req) || (typeof req.body?.stepId === 'string' ? req.body.stepId.trim().slice(0, 120) : '');
+    const idempotencyKey = stepIdRaw ? `fstep:${uid}:${stepIdRaw}` : null;
+
     const rawFires = Array.isArray(req.body?.fireBatches) ? req.body.fireBatches.slice(0, 8) : [];
     const rawHits = Array.isArray(req.body?.hits) ? req.body.hits.slice(0, 24) : [];
     const isBarrelBonus = Boolean(req.body?.isBarrelBonus);
@@ -6704,12 +6769,39 @@ async function startServer() {
       const seedCoins = getUserSeedCoins(userEntry?.user || caller);
       const seedDiamonds = getUserSeedDiamonds(userEntry?.user || caller);
 
-      const stepTx = economyDb.applyFishingAtomicStep({
+      const stepTx = economyDb.applyFishingAtomicStep<{
+        results: Array<{
+          clientId?: string;
+          fishId?: string;
+          fishType: string;
+          captured: boolean;
+          alreadyCaught?: boolean;
+          awardedMult: number;
+          payout: number;
+          chainPayout: number;
+          chainResults: Array<{ fishId?: string; fishType: string; payout: number; awardedMult: number }>;
+        }>;
+        totalPayout: number;
+        allowBarrelBonus: boolean;
+        lastPower: number;
+      }>({
         userId: uid,
         fireDebits,
+        idempotencyKey,
+        endpoint: '/api/games/fishing/step',
         seedCoins,
         seedDiamonds,
-        resolveWithSession: (sess) => {
+        buildCachedResponse: ({ wallet, session, charged, result }) => ({
+          status: "ok",
+          charged,
+          results: result.results,
+          totalPayout: result.totalPayout,
+          barrelTriggered: result.allowBarrelBonus,
+          barrelProgressPct: computeFishingBarrelPct(session.barrelSpentProgress, session.barrelMaxPower),
+          balance: wallet.coins,
+          walletVersion: wallet.version,
+        }),
+        resolveWithSession: (sess, fishGuard) => {
           const nowMs = Date.now();
           let allowBarrelBonus = false;
           let barrelCapPower = 10_000;
@@ -6739,32 +6831,86 @@ async function startServer() {
           let lastPower = 0;
           let topMult = 0;
           let leadFishType = allowBarrelBonus ? 'barrel_bonus' : 'batch';
+          const stepClaimedFishIds = new Set<string>();
 
           const effectiveHits = allowBarrelBonus ? rawHits.slice(0, FISHING_BARREL_MAX_TARGETS) : rawHits;
           const results: Array<{
             clientId?: string;
+            fishId?: string;
             fishType: string;
             captured: boolean;
+            alreadyCaught?: boolean;
             awardedMult: number;
             payout: number;
             chainPayout: number;
-            chainResults: Array<{ fishType: string; payout: number; awardedMult: number }>;
+            chainResults: Array<{ fishId?: string; fishType: string; payout: number; awardedMult: number }>;
           }> = [];
+
+          const resolveChainKills = (
+            hitObj: any,
+            mainFishId: string,
+            powerUsed: number
+          ): Array<{ fishId?: string; fishType: string; payout: number; awardedMult: number }> => {
+            const rawChainTargets: Array<{ fishId?: string; fishType?: string }> = Array.isArray(hitObj?.chainTargets)
+              ? hitObj.chainTargets.slice(0, 4)
+              : [];
+            if (rawChainTargets.length > 0) {
+              const eligibleTargets: Array<{ fishId: string; fishType: string }> = [];
+              for (const ct of rawChainTargets) {
+                const cId = typeof ct?.fishId === 'string' ? ct.fishId.trim().slice(0, 80) : '';
+                if (!cId || cId === mainFishId || stepClaimedFishIds.has(cId) || fishGuard.isCaught(cId)) continue;
+                if (eligibleTargets.some((e) => e.fishId === cId)) continue;
+                eligibleTargets.push({ fishId: cId, fishType: String(ct?.fishType || 'ZEBRA_FISH') });
+              }
+              if (eligibleTargets.length === 0) return [];
+              const rolled = rollBombCrabChainCSPRNG(powerUsed, eligibleTargets.length);
+              const out: Array<{ fishId?: string; fishType: string; payout: number; awardedMult: number }> = [];
+              for (let k = 0; k < rolled.length && k < eligibleTargets.length; k++) {
+                const targetId = eligibleTargets[k].fishId;
+                const cr = rolled[k];
+                if (!fishGuard.claim(targetId, cr.fishType, cr.payout)) continue;
+                stepClaimedFishIds.add(targetId);
+                out.push({ fishId: targetId, fishType: cr.fishType, payout: cr.payout, awardedMult: cr.awardedMult });
+              }
+              return out;
+            }
+            const fallbackCount = Math.max(
+              0,
+              Math.min(4, Number(hitObj?.chainCount) || (Array.isArray(hitObj?.chainFishTypes) ? hitObj.chainFishTypes.length : 0))
+            );
+            return fallbackCount > 0 ? rollBombCrabChainCSPRNG(powerUsed, fallbackCount) : [];
+          };
 
           for (const hit of effectiveHits) {
             const clientId = typeof hit?.clientId === 'string' ? hit.clientId.slice(0, 80) : undefined;
+            const fishId = typeof hit?.fishId === 'string' ? hit.fishId.trim().slice(0, 80) : '';
             const fishType = String(hit?.fishType || '').trim();
             const rawPower = Number(hit?.power);
             const spec = FISHING_SPECIES_MAP[fishType];
             if (!spec || !Number.isInteger(rawPower) || !FISHING_CANNON_COSTS.has(rawPower)) {
-              results.push({ clientId, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
+              results.push({ clientId, fishId: fishId || undefined, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
+              continue;
+            }
+
+            if (fishId && (stepClaimedFishIds.has(fishId) || fishGuard.isCaught(fishId))) {
+              results.push({
+                clientId,
+                fishId,
+                fishType,
+                captured: false,
+                alreadyCaught: true,
+                awardedMult: 0,
+                payout: 0,
+                chainPayout: 0,
+                chainResults: [],
+              });
               continue;
             }
 
             if (allowBarrelBonus) {
               if (spec.isBoss) {
                 if (bossHitsInBarrel >= 1) {
-                  results.push({ clientId, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
+                  results.push({ clientId, fishId: fishId || undefined, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
                   continue;
                 }
                 bossHitsInBarrel += 1;
@@ -6778,17 +6924,28 @@ async function startServer() {
                 sessionSpent: runningSpent,
                 sessionEarned: runningEarned,
               });
-              const chainReqCount = roll.captured && fishType === 'BOMB_CRAB' ? Math.max(0, Math.min(4, Number(hit?.chainCount) || (Array.isArray(hit?.chainFishTypes) ? hit.chainFishTypes.length : 0))) : 0;
-              const chainResults = chainReqCount > 0 ? rollBombCrabChainCSPRNG(rollPower, chainReqCount) : [];
+              let captured = roll.captured;
+              let awardedMult = roll.awardedMult;
+              let payout = roll.payout;
+              if (captured && fishId) {
+                if (!fishGuard.claim(fishId, fishType, payout)) {
+                  captured = false;
+                  awardedMult = 0;
+                  payout = 0;
+                } else {
+                  stepClaimedFishIds.add(fishId);
+                }
+              }
+              const chainResults = captured && fishType === 'BOMB_CRAB' ? resolveChainKills(hit, fishId, rollPower) : [];
               const chainPayout = chainResults.reduce((s, c) => s + c.payout, 0);
-              const hitTotal = roll.payout + chainPayout;
+              const hitTotal = payout + chainPayout;
               totalPayout += hitTotal;
               runningEarned += hitTotal;
-              if (roll.awardedMult >= topMult) {
-                topMult = roll.awardedMult;
+              if (awardedMult >= topMult) {
+                topMult = awardedMult;
                 leadFishType = fishType;
               }
-              results.push({ clientId, fishType, captured: roll.captured, awardedMult: roll.awardedMult, payout: roll.payout, chainPayout, chainResults });
+              results.push({ clientId, fishId: fishId || undefined, fishType, captured, awardedMult, payout, chainPayout, chainResults });
               continue;
             }
 
@@ -6804,7 +6961,7 @@ async function startServer() {
                 : rawPower;
               const hookCostUsed = Math.min(availHookCost, effectivePower * 5);
               if (availBudget < hookCostUsed) {
-                results.push({ clientId, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
+                results.push({ clientId, fishId: fishId || undefined, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
                 continue;
               }
               availHooks -= 1;
@@ -6821,7 +6978,7 @@ async function startServer() {
               consumeBudget += rawPower;
             } else {
               if (availBudget < rawPower) {
-                results.push({ clientId, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
+                results.push({ clientId, fishId: fishId || undefined, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
                 continue;
               }
               availBudget -= rawPower;
@@ -6839,24 +6996,35 @@ async function startServer() {
               isHookHit: isVerifiedHook,
             });
 
-            const chainReqCount = roll.captured && fishType === 'BOMB_CRAB'
-              ? Math.max(0, Math.min(4, Number(hit?.chainCount) || (Array.isArray(hit?.chainFishTypes) ? hit.chainFishTypes.length : 0)))
-              : 0;
-            const chainResults = chainReqCount > 0 ? rollBombCrabChainCSPRNG(effectivePower, chainReqCount) : [];
+            let captured = roll.captured;
+            let awardedMult = roll.awardedMult;
+            let payout = roll.payout;
+            if (captured && fishId) {
+              if (!fishGuard.claim(fishId, fishType, payout)) {
+                captured = false;
+                awardedMult = 0;
+                payout = 0;
+              } else {
+                stepClaimedFishIds.add(fishId);
+              }
+            }
+
+            const chainResults = captured && fishType === 'BOMB_CRAB' ? resolveChainKills(hit, fishId, effectivePower) : [];
             const chainPayout = chainResults.reduce((s, c) => s + c.payout, 0);
-            const hitTotal = roll.payout + chainPayout;
+            const hitTotal = payout + chainPayout;
             totalPayout += hitTotal;
             runningEarned += hitTotal;
-            if (roll.awardedMult >= topMult) {
-              topMult = roll.awardedMult;
+            if (awardedMult >= topMult) {
+              topMult = awardedMult;
               leadFishType = fishType;
             }
             results.push({
               clientId,
+              fishId: fishId || undefined,
               fishType,
-              captured: roll.captured,
-              awardedMult: roll.awardedMult,
-              payout: roll.payout,
+              captured,
+              awardedMult,
+              payout,
               chainPayout,
               chainResults,
             });
@@ -6875,6 +7043,10 @@ async function startServer() {
           };
         },
       });
+
+      if (stepTx.replayed && stepTx.cachedResponse) {
+        return res.json(stepTx.cachedResponse);
+      }
 
       if (idx !== -1 && (stepTx.charged > 0 || stepTx.result.totalPayout > 0)) {
         syncWalletToUserEntry(registeredUsersStore[idx], stepTx.wallet);
@@ -6979,6 +7151,9 @@ async function startServer() {
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
     if (!enforceGameRateLimit(res, uid, 'fishing')) return;
+    const rawIdem = getRequestIdemKey(req);
+    const idempotencyKey = rawIdem ? `fcatch:${uid}:${rawIdem}` : null;
+    const fishId = typeof req.body?.fishId === 'string' ? req.body.fishId.trim().slice(0, 80) : '';
     const fishType = String(req.body?.fishType || '').trim();
     const rawPower = Number(req.body?.power);
     const isHookHitReq = Boolean(req.body?.isHookHit);
@@ -6991,70 +7166,160 @@ async function startServer() {
     try {
       const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
       const userEntry = idx !== -1 ? registeredUsersStore[idx] : null;
-      const sess = economyDb.getFishingSession(uid);
+      const seedCoins = getUserSeedCoins(userEntry?.user || caller);
+      const seedDiamonds = getUserSeedDiamonds(userEntry?.user || caller);
 
-      const isVerifiedHook = isHookHitReq && sess.pendingHookCount > 0 && sess.pendingHookCost > 0;
-      const effectivePower = isVerifiedHook && sess.pendingHookPower > 0 && FISHING_CANNON_COSTS.has(sess.pendingHookPower)
-        ? Math.min(rawPower, sess.pendingHookPower)
-        : rawPower;
-      const isVerifiedLaser = !isVerifiedHook && isLaserHitReq && sess.pendingLaserCount > 0 && effectivePower <= sess.pendingLaserPower;
-      const requiredBudget = isVerifiedHook ? Math.min(sess.pendingHookCost, effectivePower * 5) : effectivePower;
+      const catchTx = economyDb.applyFishingAtomicStep<{
+        captured: boolean;
+        alreadyCaught: boolean;
+        awardedMult: number;
+        payout: number;
+        chainPayout: number;
+        chainResults: Array<{ fishId?: string; fishType: string; payout: number; awardedMult: number }>;
+        effectivePower: number;
+      }>({
+        userId: uid,
+        fireDebits: [],
+        idempotencyKey,
+        endpoint: '/api/games/fishing/catch',
+        seedCoins,
+        seedDiamonds,
+        buildCachedResponse: ({ wallet, session, result }) => ({
+          status: "ok",
+          captured: result.captured,
+          alreadyCaught: result.alreadyCaught,
+          awardedMult: result.awardedMult,
+          payout: result.payout,
+          chainPayout: result.chainPayout,
+          chainResults: result.chainResults,
+          barrelProgressPct: computeFishingBarrelPct(session.barrelSpentProgress, session.barrelMaxPower),
+          balance: wallet.coins,
+          walletVersion: wallet.version,
+        }),
+        resolveWithSession: (sess, fishGuard) => {
+          if (fishId && fishGuard.isCaught(fishId)) {
+            return {
+              consumeBudget: 0,
+              payout: 0,
+              leadFishType: fishType,
+              topMult: 0,
+              consumeHookCount: 0,
+              consumeHookCost: 0,
+              consumeLaserCount: 0,
+              resetBarrel: false,
+              result: {
+                captured: false,
+                alreadyCaught: true,
+                awardedMult: 0,
+                payout: 0,
+                chainPayout: 0,
+                chainResults: [],
+                effectivePower: rawPower,
+              },
+            };
+          }
 
-      // Must have fired at least enough paid credits to resolve this hit!
-      if (sess.firedBudget < requiredBudget) {
-        const w = economyDb.ensureWallet(uid, getUserSeedCoins(userEntry?.user || caller), getUserSeedDiamonds(userEntry?.user || caller));
-        return res.json({ status: "ok", captured: false, awardedMult: 0, payout: 0, chainPayout: 0, balance: w.coins, walletVersion: w.version });
+          const isVerifiedHook = isHookHitReq && sess.pendingHookCount > 0 && sess.pendingHookCost > 0;
+          const effectivePower = isVerifiedHook && sess.pendingHookPower > 0 && FISHING_CANNON_COSTS.has(sess.pendingHookPower)
+            ? Math.min(rawPower, sess.pendingHookPower)
+            : rawPower;
+          const isVerifiedLaser = !isVerifiedHook && isLaserHitReq && sess.pendingLaserCount > 0 && effectivePower <= sess.pendingLaserPower;
+          const requiredBudget = isVerifiedHook ? Math.min(sess.pendingHookCost, effectivePower * 5) : effectivePower;
+
+          if (sess.firedBudget < requiredBudget) {
+            return {
+              consumeBudget: 0,
+              payout: 0,
+              leadFishType: fishType,
+              topMult: 0,
+              consumeHookCount: 0,
+              consumeHookCost: 0,
+              consumeLaserCount: 0,
+              resetBarrel: false,
+              result: {
+                captured: false,
+                alreadyCaught: false,
+                awardedMult: 0,
+                payout: 0,
+                chainPayout: 0,
+                chainResults: [],
+                effectivePower,
+              },
+            };
+          }
+
+          const serverLuckBoost = isVerifiedHook ? 5.0 : isVerifiedLaser ? 1.45 : 1.0;
+          const roll = rollFishingCaptureCSPRNG({
+            fishType,
+            bulletPower: effectivePower,
+            luckBoost: serverLuckBoost,
+            sessionSpent: sess.spent,
+            sessionEarned: sess.earned,
+            isHookHit: isVerifiedHook,
+          });
+
+          let captured = roll.captured;
+          let awardedMult = roll.awardedMult;
+          let payout = roll.payout;
+          if (captured && fishId && !fishGuard.claim(fishId, fishType, payout)) {
+            captured = false;
+            awardedMult = 0;
+            payout = 0;
+          }
+
+          const chainResults = captured && fishType === 'BOMB_CRAB' && chainReqRaw > 0
+            ? rollBombCrabChainCSPRNG(effectivePower, chainReqRaw)
+            : [];
+          const chainPayout = chainResults.reduce((s, c) => s + c.payout, 0);
+          const totalPayout = payout + chainPayout;
+
+          return {
+            consumeBudget: Math.min(sess.firedBudget, requiredBudget),
+            payout: totalPayout,
+            leadFishType: fishType,
+            topMult: awardedMult,
+            consumeHookCount: isVerifiedHook ? 1 : 0,
+            consumeHookCost: isVerifiedHook ? requiredBudget : 0,
+            consumeLaserCount: isVerifiedLaser ? 1 : 0,
+            resetBarrel: false,
+            result: {
+              captured,
+              alreadyCaught: false,
+              awardedMult,
+              payout,
+              chainPayout,
+              chainResults,
+              effectivePower,
+            },
+          };
+        },
+      });
+
+      if (catchTx.replayed && catchTx.cachedResponse) {
+        return res.json(catchTx.cachedResponse);
       }
 
-      // Server-authoritative boost only (client req.body.luckBoost is ignored)
-      const serverLuckBoost = isVerifiedHook ? 5.0 : isVerifiedLaser ? 1.45 : 1.0;
-      const roll = rollFishingCaptureCSPRNG({
-        fishType,
-        bulletPower: effectivePower,
-        luckBoost: serverLuckBoost,
-        sessionSpent: sess.spent,
-        sessionEarned: sess.earned,
-        isHookHit: isVerifiedHook,
-      });
-
-      const chainResults = roll.captured && fishType === 'BOMB_CRAB' && chainReqRaw > 0
-        ? rollBombCrabChainCSPRNG(effectivePower, chainReqRaw)
-        : [];
-      const chainPayout = chainResults.reduce((s, c) => s + c.payout, 0);
-
-      const totalPayout = roll.payout + chainPayout;
-      const applied = economyDb.applyFishingCatchResult({
-        userId: uid,
-        consumeBudget: Math.min(sess.firedBudget, requiredBudget),
-        payout: totalPayout,
-        fishType,
-        awardedMult: roll.awardedMult,
-        clearPendingHook: isVerifiedHook,
-        consumeHookCost: isVerifiedHook ? requiredBudget : 0,
-        consumeLaserCount: isVerifiedLaser ? 1 : 0,
-        seedCoins: getUserSeedCoins(userEntry?.user || caller),
-        seedDiamonds: getUserSeedDiamonds(userEntry?.user || caller),
-      });
-
+      const totalPayout = catchTx.result.payout + catchTx.result.chainPayout;
       if (idx !== -1 && totalPayout > 0) {
-        syncWalletToUserEntry(registeredUsersStore[idx], applied.wallet);
+        syncWalletToUserEntry(registeredUsersStore[idx], catchTx.wallet);
         registeredUsersStore[idx] = normalizeUserEntry(registeredUsersStore[idx]);
         scheduleLocalBackup(2000);
-        if (totalPayout >= effectivePower * 15) {
+        if (totalPayout >= catchTx.result.effectivePower * 15) {
           broadcastUserWalletEvent(registeredUsersStore[idx].user);
         }
       }
 
       res.json({
         status: "ok",
-        captured: roll.captured,
-        awardedMult: roll.awardedMult,
-        payout: roll.payout,
-        chainPayout,
-        chainResults,
-        barrelProgressPct: computeFishingBarrelPct(applied.session.barrelSpentProgress, applied.session.barrelMaxPower),
-        balance: applied.wallet.coins,
-        walletVersion: applied.wallet.version,
+        captured: catchTx.result.captured,
+        alreadyCaught: catchTx.result.alreadyCaught,
+        awardedMult: catchTx.result.awardedMult,
+        payout: catchTx.result.payout,
+        chainPayout: catchTx.result.chainPayout,
+        chainResults: catchTx.result.chainResults,
+        barrelProgressPct: computeFishingBarrelPct(catchTx.session.barrelSpentProgress, catchTx.session.barrelMaxPower),
+        balance: catchTx.wallet.coins,
+        walletVersion: catchTx.wallet.version,
       });
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر تسجيل نتيجة الصيد");
@@ -7066,6 +7331,8 @@ async function startServer() {
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
     if (!enforceGameRateLimit(res, uid, 'fishing')) return;
+    const rawIdem = getRequestIdemKey(req);
+    const idempotencyKey = rawIdem ? `fcatchb:${uid}:${rawIdem}` : null;
     const rawHits = Array.isArray(req.body?.hits) ? req.body.hits.slice(0, 24) : [];
     const isBarrelBonus = Boolean(req.body?.isBarrelBonus);
     if (rawHits.length === 0) {
@@ -7074,161 +7341,1002 @@ async function startServer() {
     try {
       const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
       const userEntry = idx !== -1 ? registeredUsersStore[idx] : null;
-      const sess = economyDb.getFishingSession(uid);
+      const seedCoins = getUserSeedCoins(userEntry?.user || caller);
+      const seedDiamonds = getUserSeedDiamonds(userEntry?.user || caller);
 
-      let allowBarrelBonus = false;
-      let barrelCapPower = 10_000;
-      if (isBarrelBonus) {
-        const threshold = getFishingBarrelThreshold(sess.barrelMaxPower);
-        if (sess.barrelSpentProgress >= threshold && Date.now() - sess.lastBarrelAt >= FISHING_BARREL_COOLDOWN_MS) {
-          allowBarrelBonus = true;
-          barrelCapPower = FISHING_CANNON_COSTS.has(sess.barrelMaxPower) ? sess.barrelMaxPower : 10_000;
-        }
-      }
+      const batchTx = economyDb.applyFishingAtomicStep<{
+        results: Array<{
+          fishId?: string;
+          fishType: string;
+          captured: boolean;
+          alreadyCaught?: boolean;
+          awardedMult: number;
+          payout: number;
+          chainPayout: number;
+          chainResults: Array<{ fishId?: string; fishType: string; payout: number; awardedMult: number }>;
+        }>;
+        totalPayout: number;
+        allowBarrelBonus: boolean;
+        lastPower: number;
+      }>({
+        userId: uid,
+        fireDebits: [],
+        idempotencyKey,
+        endpoint: '/api/games/fishing/catch-batch',
+        seedCoins,
+        seedDiamonds,
+        buildCachedResponse: ({ wallet, session, result }) => ({
+          status: "ok",
+          results: result.results,
+          totalPayout: result.totalPayout,
+          barrelTriggered: result.allowBarrelBonus,
+          barrelProgressPct: computeFishingBarrelPct(session.barrelSpentProgress, session.barrelMaxPower),
+          balance: wallet.coins,
+          walletVersion: wallet.version,
+        }),
+        resolveWithSession: (sess, fishGuard) => {
+          let allowBarrelBonus = false;
+          let barrelCapPower = 10_000;
+          if (isBarrelBonus) {
+            const threshold = getFishingBarrelThreshold(sess.barrelMaxPower);
+            if (sess.barrelSpentProgress >= threshold && Date.now() - sess.lastBarrelAt >= FISHING_BARREL_COOLDOWN_MS) {
+              allowBarrelBonus = true;
+              barrelCapPower = FISHING_CANNON_COSTS.has(sess.barrelMaxPower) ? sess.barrelMaxPower : 10_000;
+            }
+          }
 
-      let availBudget = Math.max(0, sess.firedBudget);
-      let runningSpent = Math.max(0, sess.spent);
-      let runningEarned = Math.max(0, sess.earned);
-      let availLasers = Math.max(0, sess.pendingLaserCount);
-      let availLaserPower = Math.max(0, sess.pendingLaserPower);
-      let totalConsume = 0;
-      let consumeLaserCount = 0;
-      let totalPayout = 0;
-      let bossHitsInBarrel = 0;
-      let lastPower = 0;
-      let leadFishType = allowBarrelBonus ? "barrel_bonus" : "batch";
-      let topMult = 0;
+          let availBudget = Math.max(0, sess.firedBudget);
+          let runningSpent = Math.max(0, sess.spent);
+          let runningEarned = Math.max(0, sess.earned);
+          let availLasers = Math.max(0, sess.pendingLaserCount);
+          let availLaserPower = Math.max(0, sess.pendingLaserPower);
+          let totalConsume = 0;
+          let consumeLaserCount = 0;
+          let totalPayout = 0;
+          let bossHitsInBarrel = 0;
+          let lastPower = 0;
+          let leadFishType = allowBarrelBonus ? "barrel_bonus" : "batch";
+          let topMult = 0;
+          const batchClaimedFishIds = new Set<string>();
 
-      const effectiveHits = allowBarrelBonus ? rawHits.slice(0, FISHING_BARREL_MAX_TARGETS) : rawHits;
-      const results: Array<{
-        fishType: string;
-        captured: boolean;
-        awardedMult: number;
-        payout: number;
-        chainPayout: number;
-        chainResults: Array<{ fishType: string; payout: number; awardedMult: number }>;
-      }> = [];
+          const effectiveHits = allowBarrelBonus ? rawHits.slice(0, FISHING_BARREL_MAX_TARGETS) : rawHits;
+          const results: Array<{
+            fishId?: string;
+            fishType: string;
+            captured: boolean;
+            alreadyCaught?: boolean;
+            awardedMult: number;
+            payout: number;
+            chainPayout: number;
+            chainResults: Array<{ fishType: string; payout: number; awardedMult: number }>;
+          }> = [];
 
-      for (const hit of effectiveHits) {
-        const fishType = String(hit?.fishType || "").trim();
-        const rawPower = Number(hit?.power);
-        const chainReqRaw = Array.isArray(hit?.chainFishTypes) ? hit.chainFishTypes.length : Number(hit?.chainCount) || 0;
-        const spec = FISHING_SPECIES_MAP[fishType];
-        if (!spec || !Number.isInteger(rawPower) || !FISHING_CANNON_COSTS.has(rawPower)) {
-          results.push({ fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
-          continue;
-        }
-
-        if (allowBarrelBonus) {
-          if (spec.isBoss) {
-            if (bossHitsInBarrel >= 1) {
-              results.push({ fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
+          for (const hit of effectiveHits) {
+            const fishId = typeof hit?.fishId === 'string' ? hit.fishId.trim().slice(0, 80) : '';
+            const fishType = String(hit?.fishType || "").trim();
+            const rawPower = Number(hit?.power);
+            const chainReqRaw = Array.isArray(hit?.chainFishTypes) ? hit.chainFishTypes.length : Number(hit?.chainCount) || 0;
+            const spec = FISHING_SPECIES_MAP[fishType];
+            if (!spec || !Number.isInteger(rawPower) || !FISHING_CANNON_COSTS.has(rawPower)) {
+              results.push({ fishId: fishId || undefined, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
               continue;
             }
-            bossHitsInBarrel += 1;
+
+            if (fishId && (batchClaimedFishIds.has(fishId) || fishGuard.isCaught(fishId))) {
+              results.push({ fishId, fishType, captured: false, alreadyCaught: true, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
+              continue;
+            }
+
+            if (allowBarrelBonus) {
+              if (spec.isBoss) {
+                if (bossHitsInBarrel >= 1) {
+                  results.push({ fishId: fishId || undefined, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
+                  continue;
+                }
+                bossHitsInBarrel += 1;
+              }
+              const rollPower = Math.min(rawPower, barrelCapPower);
+              lastPower = Math.max(lastPower, rollPower);
+              const roll = rollFishingCaptureCSPRNG({
+                fishType,
+                bulletPower: rollPower,
+                luckBoost: spec.isBoss ? 1.8 : 2.2,
+                sessionSpent: runningSpent,
+                sessionEarned: runningEarned,
+              });
+              let captured = roll.captured;
+              let awardedMult = roll.awardedMult;
+              let payout = roll.payout;
+              if (captured && fishId) {
+                if (!fishGuard.claim(fishId, fishType, payout)) {
+                  captured = false;
+                  awardedMult = 0;
+                  payout = 0;
+                } else {
+                  batchClaimedFishIds.add(fishId);
+                }
+              }
+              const chainResults = captured && fishType === "BOMB_CRAB" && chainReqRaw > 0
+                ? rollBombCrabChainCSPRNG(rollPower, chainReqRaw)
+                : [];
+              const chainPayout = chainResults.reduce((s, c) => s + c.payout, 0);
+              const hitTotal = payout + chainPayout;
+              totalPayout += hitTotal;
+              runningEarned += hitTotal;
+              if (awardedMult >= topMult) {
+                topMult = awardedMult;
+                leadFishType = fishType;
+              }
+              results.push({ fishId: fishId || undefined, fishType, captured, awardedMult, payout, chainPayout, chainResults });
+              continue;
+            }
+
+            if (availBudget < rawPower) {
+              results.push({ fishId: fishId || undefined, fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
+              continue;
+            }
+            availBudget -= rawPower;
+            totalConsume += rawPower;
+            lastPower = Math.max(lastPower, rawPower);
+
+            const isVerifiedLaser = Boolean(hit?.isLaserHit) && availLasers > 0 && rawPower <= availLaserPower;
+            if (isVerifiedLaser) {
+              availLasers -= 1;
+              consumeLaserCount += 1;
+            }
+            const serverLuckBoost = isVerifiedLaser ? 1.45 : 1.0;
+
+            const roll = rollFishingCaptureCSPRNG({
+              fishType,
+              bulletPower: rawPower,
+              luckBoost: serverLuckBoost,
+              sessionSpent: runningSpent,
+              sessionEarned: runningEarned,
+            });
+
+            let captured = roll.captured;
+            let awardedMult = roll.awardedMult;
+            let payout = roll.payout;
+            if (captured && fishId) {
+              if (!fishGuard.claim(fishId, fishType, payout)) {
+                captured = false;
+                awardedMult = 0;
+                payout = 0;
+              } else {
+                batchClaimedFishIds.add(fishId);
+              }
+            }
+
+            const chainResults = captured && fishType === "BOMB_CRAB" && chainReqRaw > 0
+              ? rollBombCrabChainCSPRNG(rawPower, chainReqRaw)
+              : [];
+            const chainPayout = chainResults.reduce((s, c) => s + c.payout, 0);
+
+            const hitTotal = payout + chainPayout;
+            totalPayout += hitTotal;
+            runningEarned += hitTotal;
+            if (awardedMult >= topMult) {
+              topMult = awardedMult;
+              leadFishType = fishType;
+            }
+            results.push({
+              fishId: fishId || undefined,
+              fishType,
+              captured,
+              awardedMult,
+              payout,
+              chainPayout,
+              chainResults,
+            });
           }
-          const rollPower = Math.min(rawPower, barrelCapPower);
-          lastPower = Math.max(lastPower, rollPower);
-          const roll = rollFishingCaptureCSPRNG({
-            fishType,
-            bulletPower: rollPower,
-            luckBoost: spec.isBoss ? 1.8 : 2.2,
-            sessionSpent: runningSpent,
-            sessionEarned: runningEarned,
-          });
-          const chainResults = roll.captured && fishType === "BOMB_CRAB" && chainReqRaw > 0
-            ? rollBombCrabChainCSPRNG(rollPower, chainReqRaw)
-            : [];
-          const chainPayout = chainResults.reduce((s, c) => s + c.payout, 0);
-          const hitTotal = roll.payout + chainPayout;
-          totalPayout += hitTotal;
-          runningEarned += hitTotal;
-          if (roll.awardedMult >= topMult) {
-            topMult = roll.awardedMult;
-            leadFishType = fishType;
-          }
-          results.push({ fishType, captured: roll.captured, awardedMult: roll.awardedMult, payout: roll.payout, chainPayout, chainResults });
-          continue;
-        }
 
-        if (availBudget < rawPower) {
-          results.push({ fishType, captured: false, awardedMult: 0, payout: 0, chainPayout: 0, chainResults: [] });
-          continue;
-        }
-        availBudget -= rawPower;
-        totalConsume += rawPower;
-        lastPower = Math.max(lastPower, rawPower);
-
-        const isVerifiedLaser = Boolean(hit?.isLaserHit) && availLasers > 0 && rawPower <= availLaserPower;
-        if (isVerifiedLaser) {
-          availLasers -= 1;
-          consumeLaserCount += 1;
-        }
-        // Server-authoritative boost only (client req.body.luckBoost is ignored)
-        const serverLuckBoost = isVerifiedLaser ? 1.45 : 1.0;
-
-        const roll = rollFishingCaptureCSPRNG({
-          fishType,
-          bulletPower: rawPower,
-          luckBoost: serverLuckBoost,
-          sessionSpent: runningSpent,
-          sessionEarned: runningEarned,
-        });
-
-        const chainResults = roll.captured && fishType === "BOMB_CRAB" && chainReqRaw > 0
-          ? rollBombCrabChainCSPRNG(rawPower, chainReqRaw)
-          : [];
-        const chainPayout = chainResults.reduce((s, c) => s + c.payout, 0);
-
-        const hitTotal = roll.payout + chainPayout;
-        totalPayout += hitTotal;
-        runningEarned += hitTotal;
-        if (roll.awardedMult >= topMult) {
-          topMult = roll.awardedMult;
-          leadFishType = fishType;
-        }
-        results.push({
-          fishType,
-          captured: roll.captured,
-          awardedMult: roll.awardedMult,
-          payout: roll.payout,
-          chainPayout,
-          chainResults,
-        });
-      }
-
-      const applied = economyDb.applyFishingCatchResult({
-        userId: uid,
-        consumeBudget: totalConsume,
-        payout: totalPayout,
-        fishType: leadFishType,
-        awardedMult: topMult,
-        consumeLaserCount,
-        resetBarrel: allowBarrelBonus,
-        seedCoins: getUserSeedCoins(userEntry?.user || caller),
-        seedDiamonds: getUserSeedDiamonds(userEntry?.user || caller),
+          return {
+            consumeBudget: totalConsume,
+            payout: totalPayout,
+            leadFishType,
+            topMult,
+            consumeHookCount: 0,
+            consumeHookCost: 0,
+            consumeLaserCount,
+            resetBarrel: allowBarrelBonus,
+            result: { results, totalPayout, allowBarrelBonus, lastPower },
+          };
+        },
       });
 
-      if (idx !== -1 && totalPayout > 0) {
-        syncWalletToUserEntry(registeredUsersStore[idx], applied.wallet);
+      if (batchTx.replayed && batchTx.cachedResponse) {
+        return res.json(batchTx.cachedResponse);
+      }
+
+      if (idx !== -1 && batchTx.result.totalPayout > 0) {
+        syncWalletToUserEntry(registeredUsersStore[idx], batchTx.wallet);
         registeredUsersStore[idx] = normalizeUserEntry(registeredUsersStore[idx]);
         scheduleLocalBackup(2000);
-        if (lastPower > 0 && totalPayout >= lastPower * 15) {
+        if (batchTx.result.lastPower > 0 && batchTx.result.totalPayout >= batchTx.result.lastPower * 15) {
           broadcastUserWalletEvent(registeredUsersStore[idx].user);
         }
       }
 
       res.json({
         status: "ok",
-        results,
-        totalPayout,
-        barrelTriggered: allowBarrelBonus,
-        barrelProgressPct: computeFishingBarrelPct(applied.session.barrelSpentProgress, applied.session.barrelMaxPower),
-        balance: applied.wallet.coins,
-        walletVersion: applied.wallet.version,
+        results: batchTx.result.results,
+        totalPayout: batchTx.result.totalPayout,
+        barrelTriggered: batchTx.result.allowBarrelBonus,
+        barrelProgressPct: computeFishingBarrelPct(batchTx.session.barrelSpentProgress, batchTx.session.barrelMaxPower),
+        balance: batchTx.wallet.coins,
+        walletVersion: batchTx.wallet.version,
       });
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر تسجيل نتائج الصيد الجماعية");
+    }
+  });
+
+  // ========================================================================
+  // SERVER-AUTHORITATIVE RSG MINI GAMES (CRASH / COINFLIP / KENO) — 94% RTP
+  // ========================================================================
+  const CRASH_WAIT_MS = 6500;
+  const CRASH_LAUNCH_MS = 1300;
+  const CRASH_AFTER_MS = 3200;
+  const CRASH_HISTORY_LIMIT = 20;
+
+  interface RsgCrashBet {
+    betId: string;
+    roundId: number;
+    userId: number;
+    userName: string;
+    userAvatar: string;
+    panelId: number;
+    betAmount: number;
+    autoTargetMult: number | null;
+    status: 'queued' | 'active' | 'cashed' | 'crashed' | 'cancelled';
+    cashoutMult: number | null;
+    winAmount: number;
+    createdAt: number;
+  }
+  interface RsgCrashHistoryItem {
+    roundId: number;
+    crashAt: number;
+    ts: number;
+  }
+  interface RsgCoinflipRound {
+    roundId: string;
+    userId: number;
+    betAmount: number;
+    streak: number;
+    hist: Array<'heads' | 'tails'>;
+    active: boolean;
+    createdAt: number;
+  }
+
+  const rsgCrashBets = new Map<string, RsgCrashBet>();
+  const rsgCrashHistory: RsgCrashHistoryItem[] = [];
+  const rsgCoinflipRounds = new Map<number, RsgCoinflipRound>();
+
+  let globalCrashState = {
+    roundId: Math.floor(Date.now() / 15000),
+    phase: 'wait' as 'wait' | 'launch' | 'fly' | 'crash',
+    phaseStartedAt: Date.now(),
+    phaseEndsAt: Date.now() + CRASH_WAIT_MS,
+    flightStartedAt: 0,
+    crashAt: 2.0,
+    lastCrashMult: null as number | null,
+    settled: false,
+  };
+
+  const getPublicCrashBet = (b: RsgCrashBet) => ({
+    betId: b.betId,
+    roundId: b.roundId,
+    userId: b.userId,
+    userName: b.userName,
+    userAvatar: b.userAvatar,
+    panelId: b.panelId,
+    betAmount: b.betAmount,
+    status: b.status,
+    cashoutMult: b.cashoutMult,
+    winAmount: b.winAmount,
+    createdAt: b.createdAt,
+  });
+
+  const getPublicCrashState = (viewerUserId?: number) => {
+    const now = Date.now();
+    const curRoundId = globalCrashState.roundId;
+    const roundBets: ReturnType<typeof getPublicCrashBet>[] = [];
+    const myBets: Array<ReturnType<typeof getPublicCrashBet> & { autoTargetMult: number | null }> = [];
+    for (const b of rsgCrashBets.values()) {
+      if (b.status === 'cancelled') continue;
+      if (b.roundId === curRoundId) {
+        roundBets.push(getPublicCrashBet(b));
+      }
+      if (
+        viewerUserId &&
+        b.userId === viewerUserId &&
+        (b.roundId === curRoundId || b.roundId === curRoundId + 1)
+      ) {
+        myBets.push({ ...getPublicCrashBet(b), autoTargetMult: b.autoTargetMult });
+      }
+    }
+    roundBets.sort((a, b) => b.betAmount - a.betAmount || b.createdAt - a.createdAt);
+    return {
+      roundId: globalCrashState.roundId,
+      phase: globalCrashState.phase,
+      serverTime: now,
+      phaseStartedAt: globalCrashState.phaseStartedAt,
+      phaseEndsAt: globalCrashState.phaseEndsAt,
+      flightStartedAt: globalCrashState.flightStartedAt,
+      growth: RSG_CRASH_GROWTH,
+      maxMult: RSG_CRASH_MAX_MULT,
+      // Never leak crashAt while waiting, launching, or flying
+      crashAt: globalCrashState.phase === 'crash' ? globalCrashState.crashAt : null,
+      lastCrashMult: globalCrashState.lastCrashMult,
+      history: rsgCrashHistory.slice(-CRASH_HISTORY_LIMIT),
+      bets: roundBets.slice(0, 30),
+      totalBetsCount: roundBets.length,
+      ...(viewerUserId ? { myBets } : {}),
+    };
+  };
+
+  let lastCrashBroadcastAt = 0;
+  const broadcastCrashEvent = (event: string, force = false) => {
+    const now = Date.now();
+    if (!force && now - lastCrashBroadcastAt < 120) return;
+    lastCrashBroadcastAt = now;
+    broadcastGlobalWs({
+      type: 'rsg-crash-event',
+      event,
+      state: getPublicCrashState(),
+    });
+  };
+
+  const pruneRsgSessions = () => {
+    const cutoff = Date.now() - 25 * 60 * 1000;
+    const minRoundKeep = globalCrashState.roundId - 2;
+    for (const [k, v] of rsgCrashBets.entries()) {
+      if (
+        v.roundId < minRoundKeep &&
+        (v.status === 'cashed' || v.status === 'crashed' || v.status === 'cancelled' || v.createdAt < cutoff)
+      ) {
+        rsgCrashBets.delete(k);
+      }
+    }
+    for (const [uid, r] of rsgCoinflipRounds.entries()) {
+      if (r.createdAt < cutoff && !r.active) {
+        rsgCoinflipRounds.delete(uid);
+      }
+    }
+  };
+
+  const syncRsgUserWallet = (uid: number, wallet: { coins: number; version: number }) => {
+    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+    if (idx !== -1) {
+      syncWalletToUserEntry(registeredUsersStore[idx], wallet as any);
+      registeredUsersStore[idx] = normalizeUserEntry(registeredUsersStore[idx]);
+      scheduleLocalBackup(1200);
+      broadcastUserWalletEvent(registeredUsersStore[idx].user);
+    }
+  };
+
+  const executeCrashCashoutForBet = (bet: RsgCrashBet, multToPay: number): { ok: boolean; winAmount: number; multiplier: number; balance?: number; walletVersion?: number } => {
+    if (bet.status !== 'active') return { ok: false, winAmount: 0, multiplier: 0 };
+    const safeMult = Math.max(1.0, Math.min(RSG_CRASH_MAX_MULT, Math.floor(multToPay * 100) / 100));
+    if (safeMult >= globalCrashState.crashAt || globalCrashState.crashAt <= 1.0) {
+      return { ok: false, winAmount: 0, multiplier: 0 };
+    }
+    bet.status = 'cashed';
+    bet.cashoutMult = safeMult;
+    const winAmount = Math.floor(bet.betAmount * safeMult);
+    bet.winAmount = winAmount;
+    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === bet.userId);
+    const userObj = idx !== -1 ? registeredUsersStore[idx].user : { id: bet.userId };
+    try {
+      const tx = economyDb.executeAtomicGameOps({
+        userId: bet.userId,
+        debitAmount: 0,
+        creditAmount: winAmount,
+        gameKey: 'rsg-crash',
+        debitReason: 'game_bet:rsg-crash',
+        creditReason: 'game_win:rsg-crash',
+        refId: `${bet.betId}:cashout`,
+        idempotencyKey: `${bet.betId}:cashout`,
+        endpoint: '/api/games/rsg-crash/cashout',
+        seedCoins: getUserSeedCoins(userObj),
+        seedDiamonds: getUserSeedDiamonds(userObj),
+        meta: { betAmount: bet.betAmount, multiplier: safeMult, roundId: bet.roundId },
+      });
+      syncRsgUserWallet(bet.userId, tx.wallet);
+      recordVerifiedGameLeaderboardStat('rsg-crash', bet.userId, bet.betAmount, winAmount);
+      broadcastCrashEvent('cashout', true);
+      return { ok: true, winAmount, multiplier: safeMult, balance: tx.wallet.coins, walletVersion: tx.wallet.version };
+    } catch (err) {
+      bet.status = 'active';
+      bet.cashoutMult = null;
+      bet.winAmount = 0;
+      throw err;
+    }
+  };
+
+  const settleGlobalCrashRound = (finalCrashAt: number) => {
+    if (globalCrashState.settled) return;
+    globalCrashState.settled = true;
+    const now = Date.now();
+    globalCrashState.phase = 'crash';
+    globalCrashState.phaseStartedAt = now;
+    globalCrashState.phaseEndsAt = now + CRASH_AFTER_MS;
+    globalCrashState.crashAt = finalCrashAt;
+    globalCrashState.lastCrashMult = finalCrashAt;
+
+    for (const bet of rsgCrashBets.values()) {
+      if (bet.roundId === globalCrashState.roundId && (bet.status === 'active' || bet.status === 'queued')) {
+        bet.status = 'crashed';
+        bet.winAmount = 0;
+        recordVerifiedGameLeaderboardStat('rsg-crash', bet.userId, bet.betAmount, 0);
+      }
+    }
+    rsgCrashHistory.push({
+      roundId: globalCrashState.roundId,
+      crashAt: finalCrashAt,
+      ts: now,
+    });
+    if (rsgCrashHistory.length > CRASH_HISTORY_LIMIT) {
+      rsgCrashHistory.splice(0, rsgCrashHistory.length - CRASH_HISTORY_LIMIT);
+    }
+    broadcastCrashEvent('crash', true);
+  };
+
+  const tickGlobalCrash = () => {
+    const now = Date.now();
+    if (globalCrashState.phase === 'wait') {
+      if (now >= globalCrashState.phaseEndsAt) {
+        globalCrashState.phase = 'launch';
+        globalCrashState.phaseStartedAt = now;
+        globalCrashState.phaseEndsAt = now + CRASH_LAUNCH_MS;
+        globalCrashState.crashAt = rollCrashPointCSPRNG();
+        globalCrashState.settled = false;
+        broadcastCrashEvent('launch', true);
+      }
+    } else if (globalCrashState.phase === 'launch') {
+      if (now >= globalCrashState.phaseEndsAt) {
+        globalCrashState.phase = 'fly';
+        globalCrashState.phaseStartedAt = now;
+        globalCrashState.flightStartedAt = now;
+        globalCrashState.phaseEndsAt = 0;
+        for (const bet of rsgCrashBets.values()) {
+          if (bet.roundId === globalCrashState.roundId && bet.status === 'queued') {
+            bet.status = 'active';
+          }
+        }
+        if (globalCrashState.crashAt <= 1.0) {
+          settleGlobalCrashRound(1.0);
+          return;
+        }
+        broadcastCrashEvent('fly', true);
+      }
+    } else if (globalCrashState.phase === 'fly') {
+      const elapsed = Math.max(0, (now - globalCrashState.flightStartedAt) / 1000);
+      const liveMult = Math.min(RSG_CRASH_MAX_MULT, Math.exp(RSG_CRASH_GROWTH * elapsed));
+
+      // Server-authoritative auto-cashout before checking crash point
+      for (const bet of rsgCrashBets.values()) {
+        if (
+          bet.roundId === globalCrashState.roundId &&
+          bet.status === 'active' &&
+          bet.autoTargetMult &&
+          bet.autoTargetMult >= 1.05 &&
+          liveMult >= bet.autoTargetMult &&
+          bet.autoTargetMult < globalCrashState.crashAt
+        ) {
+          try {
+            executeCrashCashoutForBet(bet, bet.autoTargetMult);
+          } catch {}
+        }
+      }
+
+      if (liveMult >= globalCrashState.crashAt || liveMult >= RSG_CRASH_MAX_MULT) {
+        settleGlobalCrashRound(Math.min(RSG_CRASH_MAX_MULT, globalCrashState.crashAt));
+      }
+    } else if (globalCrashState.phase === 'crash') {
+      if (now >= globalCrashState.phaseEndsAt) {
+        globalCrashState.roundId += 1;
+        globalCrashState.phase = 'wait';
+        globalCrashState.phaseStartedAt = now;
+        globalCrashState.phaseEndsAt = now + CRASH_WAIT_MS;
+        globalCrashState.flightStartedAt = 0;
+        globalCrashState.settled = false;
+        pruneRsgSessions();
+        broadcastCrashEvent('wait', true);
+      }
+    }
+  };
+
+  const globalCrashTimer = setInterval(tickGlobalCrash, 150);
+  if (typeof (globalCrashTimer as any).unref === 'function') {
+    (globalCrashTimer as any).unref();
+  }
+
+  // --- CRASH (GLOBAL SYNCHRONIZED SYSTEM) ---
+  app.get("/api/games/rsg-crash/state", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    const uid = caller ? Number(caller.id) : undefined;
+    const state = getPublicCrashState(uid);
+    if (caller && uid) {
+      const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+      return res.json({ status: "ok", ...state, userId: uid, balance: wallet.coins, walletVersion: wallet.version });
+    }
+    return res.json({ status: "ok", ...state });
+  });
+
+  app.get("/api/games/rsg-crash/session", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+    return res.json({
+      status: "ok",
+      userId: uid,
+      balance: wallet.coins,
+      walletVersion: wallet.version,
+      state: getPublicCrashState(uid),
+    });
+  });
+
+  app.post("/api/games/rsg-crash/bet", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    if (!enforceGameRateLimit(res, uid, 'rsg-crash')) return;
+    pruneRsgSessions();
+    const policy = getRegisteredGamePolicy('rsg-crash')!;
+    const check = isValidGameBetAmount(policy, req.body?.betAmount);
+    if (!check.valid) return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
+    const panelId = Number(req.body?.panelId) === 2 ? 2 : 1;
+    const targetRoundId = globalCrashState.phase === 'wait' ? globalCrashState.roundId : globalCrashState.roundId + 1;
+    const rawAuto = Number(req.body?.autoTargetMult);
+    const autoTargetMult = Number.isFinite(rawAuto) && rawAuto >= 1.05 && rawAuto <= RSG_CRASH_MAX_MULT
+      ? Math.round(rawAuto * 100) / 100
+      : null;
+
+    // Prevent duplicate live bet on the same panel for the same round
+    for (const existing of rsgCrashBets.values()) {
+      if (
+        existing.userId === uid &&
+        existing.panelId === panelId &&
+        existing.roundId === targetRoundId &&
+        (existing.status === 'queued' || existing.status === 'active')
+      ) {
+        return res.status(409).json({ error: "يوجد رهان مسجل بالفعل على هذه اللوحة" });
+      }
+    }
+    const betId = `cr_${uid}_${panelId}_${targetRoundId}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+    const userObj = idx !== -1 ? registeredUsersStore[idx].user : caller;
+    const userName = String(userObj?.name || caller?.name || 'لاعب').slice(0, 32);
+    const userAvatar = String(userObj?.avatar || caller?.avatar || '').slice(0, 500);
+    try {
+      const tx = economyDb.executeAtomicGameOps({
+        userId: uid,
+        debitAmount: check.amount,
+        creditAmount: 0,
+        gameKey: 'rsg-crash',
+        debitReason: 'game_bet:rsg-crash',
+        creditReason: 'game_win:rsg-crash',
+        refId: betId,
+        idempotencyKey: betId,
+        endpoint: '/api/games/rsg-crash/bet',
+        seedCoins: getUserSeedCoins(userObj),
+        seedDiamonds: getUserSeedDiamonds(userObj),
+        meta: { betAmount: check.amount, panelId, roundId: targetRoundId },
+      });
+      const newBet: RsgCrashBet = {
+        betId,
+        roundId: targetRoundId,
+        userId: uid,
+        userName,
+        userAvatar,
+        panelId,
+        betAmount: check.amount,
+        autoTargetMult,
+        status: 'queued',
+        cashoutMult: null,
+        winAmount: 0,
+        createdAt: Date.now(),
+      };
+      rsgCrashBets.set(betId, newBet);
+      syncRsgUserWallet(uid, tx.wallet);
+      broadcastCrashEvent('bet', true);
+      return res.json({
+        status: "ok",
+        betId,
+        roundId: targetRoundId,
+        queuedForNext: targetRoundId > globalCrashState.roundId,
+        panelId,
+        betAmount: check.amount,
+        balance: tx.wallet.coins,
+        walletVersion: tx.wallet.version,
+        state: getPublicCrashState(uid),
+      });
+    } catch (err) {
+      return sendEconomyTxError(res, err, "تعذر تسجيل رهان كراش");
+    }
+  });
+
+  app.post("/api/games/rsg-crash/cancel", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    const betId = String(req.body?.betId || '');
+    const bet = rsgCrashBets.get(betId);
+    const canCancel =
+      bet &&
+      bet.userId === uid &&
+      bet.status === 'queued' &&
+      (bet.roundId > globalCrashState.roundId ||
+        (bet.roundId === globalCrashState.roundId && globalCrashState.phase === 'wait'));
+    if (!canCancel || !bet) {
+      return res.status(404).json({ error: "الرهان غير متاح للإلغاء" });
+    }
+    bet.status = 'cancelled';
+    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+    try {
+      const tx = economyDb.executeAtomicGameOps({
+        userId: uid,
+        debitAmount: 0,
+        creditAmount: bet.betAmount,
+        gameKey: 'rsg-crash',
+        debitReason: 'game_bet:rsg-crash',
+        creditReason: 'game_refund:rsg-crash',
+        refId: `${betId}:cancel`,
+        idempotencyKey: `${betId}:cancel`,
+        endpoint: '/api/games/rsg-crash/cancel',
+        seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
+        seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
+      });
+      syncRsgUserWallet(uid, tx.wallet);
+      broadcastCrashEvent('cancel', true);
+      return res.json({
+        status: "ok",
+        refunded: bet.betAmount,
+        balance: tx.wallet.coins,
+        walletVersion: tx.wallet.version,
+        state: getPublicCrashState(uid),
+      });
+    } catch (err) {
+      return sendEconomyTxError(res, err, "تعذر إلغاء الرهان");
+    }
+  });
+
+  app.post("/api/games/rsg-crash/launch", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    const uid = caller ? Number(caller.id) : undefined;
+    return res.json({ status: "ok", state: getPublicCrashState(uid) });
+  });
+
+  app.post("/api/games/rsg-crash/check", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    const uid = caller ? Number(caller.id) : undefined;
+    const state = getPublicCrashState(uid);
+    const response: any = {
+      status: "ok",
+      crashed: globalCrashState.phase === 'crash',
+      crashAt: globalCrashState.phase === 'crash' ? globalCrashState.crashAt : null,
+      state,
+    };
+    if (caller && uid) {
+      const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+      response.balance = wallet.coins;
+      response.walletVersion = wallet.version;
+    }
+    return res.json(response);
+  });
+
+  app.post("/api/games/rsg-crash/cashout", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    if (!enforceGameRateLimit(res, uid, 'rsg-crash')) return;
+    const betId = String(req.body?.betId || '');
+    const bet = rsgCrashBets.get(betId);
+    if (!bet || bet.userId !== uid || bet.roundId !== globalCrashState.roundId || bet.status !== 'active' || globalCrashState.phase !== 'fly') {
+      const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+      return res.json({
+        status: "ok",
+        crashed: globalCrashState.phase === 'crash' || bet?.status === 'crashed',
+        crashAt: globalCrashState.phase === 'crash' ? globalCrashState.crashAt : null,
+        winAmount: 0,
+        balance: wallet.coins,
+        walletVersion: wallet.version,
+        state: getPublicCrashState(uid),
+      });
+    }
+    const elapsed = Math.max(0, (Date.now() - globalCrashState.flightStartedAt) / 1000);
+    const liveMult = Math.min(RSG_CRASH_MAX_MULT, Math.exp(RSG_CRASH_GROWTH * elapsed));
+    const requestedAuto = Number(req.body?.autoTargetMult);
+    const multToCheck =
+      Number.isFinite(requestedAuto) && requestedAuto >= 1.05 && requestedAuto <= liveMult
+        ? requestedAuto
+        : liveMult;
+    const safeMult = Math.floor(multToCheck * 100) / 100;
+
+    if (safeMult >= globalCrashState.crashAt || liveMult >= globalCrashState.crashAt || globalCrashState.crashAt <= 1.0) {
+      settleGlobalCrashRound(globalCrashState.crashAt);
+      const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+      return res.json({
+        status: "ok",
+        crashed: true,
+        crashAt: globalCrashState.crashAt,
+        winAmount: 0,
+        balance: wallet.coins,
+        walletVersion: wallet.version,
+        state: getPublicCrashState(uid),
+      });
+    }
+
+    try {
+      const paid = executeCrashCashoutForBet(bet, safeMult);
+      if (!paid.ok) {
+        settleGlobalCrashRound(globalCrashState.crashAt);
+        const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+        return res.json({
+          status: "ok",
+          crashed: true,
+          crashAt: globalCrashState.crashAt,
+          winAmount: 0,
+          balance: wallet.coins,
+          walletVersion: wallet.version,
+          state: getPublicCrashState(uid),
+        });
+      }
+      return res.json({
+        status: "ok",
+        crashed: false,
+        multiplier: paid.multiplier,
+        winAmount: paid.winAmount,
+        profit: Math.max(0, paid.winAmount - bet.betAmount),
+        balance: paid.balance,
+        walletVersion: paid.walletVersion,
+        state: getPublicCrashState(uid),
+      });
+    } catch (err) {
+      return sendEconomyTxError(res, err, "تعذر سحب الأرباح");
+    }
+  });
+
+  // --- COINFLIP ---
+  app.get("/api/games/rsg-coinflip/session", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+    const round = rsgCoinflipRounds.get(uid);
+    return res.json({
+      status: "ok",
+      balance: wallet.coins,
+      walletVersion: wallet.version,
+      activeRound: round && round.active ? { roundId: round.roundId, betAmount: round.betAmount, streak: round.streak, hist: round.hist } : null,
+    });
+  });
+
+  app.post("/api/games/rsg-coinflip/start", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    if (!enforceGameRateLimit(res, uid, 'rsg-coinflip')) return;
+    pruneRsgSessions();
+    const existing = rsgCoinflipRounds.get(uid);
+    if (existing && existing.active) {
+      return res.status(409).json({ error: "أنهِ الجولة الحالية أولاً" });
+    }
+    const policy = getRegisteredGamePolicy('rsg-coinflip')!;
+    const check = isValidGameBetAmount(policy, req.body?.betAmount);
+    if (!check.valid) return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
+    const roundId = `cf_${uid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+    try {
+      const tx = economyDb.executeAtomicGameOps({
+        userId: uid,
+        debitAmount: check.amount,
+        creditAmount: 0,
+        gameKey: 'rsg-coinflip',
+        debitReason: 'game_bet:rsg-coinflip',
+        creditReason: 'game_win:rsg-coinflip',
+        refId: roundId,
+        idempotencyKey: roundId,
+        endpoint: '/api/games/rsg-coinflip/start',
+        seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
+        seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
+      });
+      rsgCoinflipRounds.set(uid, { roundId, userId: uid, betAmount: check.amount, streak: 0, hist: [], active: true, createdAt: Date.now() });
+      syncRsgUserWallet(uid, tx.wallet);
+      return res.json({ status: "ok", roundId, betAmount: check.amount, balance: tx.wallet.coins, walletVersion: tx.wallet.version });
+    } catch (err) {
+      return sendEconomyTxError(res, err, "تعذر بدء جولة العملة");
+    }
+  });
+
+  app.post("/api/games/rsg-coinflip/flip", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    if (!enforceGameRateLimit(res, uid, 'rsg-coinflip')) return;
+    const round = rsgCoinflipRounds.get(uid);
+    if (!round || !round.active || (req.body?.roundId && req.body.roundId !== round.roundId)) {
+      return res.status(404).json({ error: "لا توجد جولة نشطة" });
+    }
+    const side: 'heads' | 'tails' = req.body?.side === 'tails' ? 'tails' : 'heads';
+    const result = rollCoinflipSideCSPRNG();
+    round.hist.push(result);
+    if (result === side) {
+      round.streak += 1;
+      const mult = getCoinflipMultiplier(round.streak);
+      const potentialWin = Math.floor(round.betAmount * mult);
+      if (round.streak >= RSG_COINFLIP_MAX_FLIPS) {
+        round.active = false;
+        const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+        try {
+          const tx = economyDb.executeAtomicGameOps({
+            userId: uid,
+            debitAmount: 0,
+            creditAmount: potentialWin,
+            gameKey: 'rsg-coinflip',
+            debitReason: 'game_bet:rsg-coinflip',
+            creditReason: 'game_win:rsg-coinflip',
+            refId: `${round.roundId}:auto_cash`,
+            idempotencyKey: `${round.roundId}:auto_cash`,
+            endpoint: '/api/games/rsg-coinflip/flip',
+            seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
+            seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
+            meta: { streak: round.streak, multiplier: mult },
+          });
+          syncRsgUserWallet(uid, tx.wallet);
+          recordVerifiedGameLeaderboardStat('rsg-coinflip', uid, round.betAmount, potentialWin);
+          return res.json({ status: "ok", won: true, result, streak: round.streak, multiplier: mult, autoCashout: true, winAmount: potentialWin, balance: tx.wallet.coins, walletVersion: tx.wallet.version });
+        } catch (err) {
+          return sendEconomyTxError(res, err, "تعذر صرف الجائزة");
+        }
+      }
+      const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+      return res.json({ status: "ok", won: true, result, streak: round.streak, multiplier: mult, potentialWin, autoCashout: false, balance: wallet.coins, walletVersion: wallet.version });
+    }
+    round.active = false;
+    recordVerifiedGameLeaderboardStat('rsg-coinflip', uid, round.betAmount, 0);
+    const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+    return res.json({ status: "ok", won: false, result, streak: 0, lossAmount: round.betAmount, balance: wallet.coins, walletVersion: wallet.version });
+  });
+
+  app.post("/api/games/rsg-coinflip/cashout", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    const round = rsgCoinflipRounds.get(uid);
+    if (!round || !round.active || round.streak <= 0) {
+      return res.status(400).json({ error: "لا توجد أرباح قابلة للسحب" });
+    }
+    round.active = false;
+    const mult = getCoinflipMultiplier(round.streak);
+    const winAmount = Math.floor(round.betAmount * mult);
+    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+    try {
+      const tx = economyDb.executeAtomicGameOps({
+        userId: uid,
+        debitAmount: 0,
+        creditAmount: winAmount,
+        gameKey: 'rsg-coinflip',
+        debitReason: 'game_bet:rsg-coinflip',
+        creditReason: 'game_win:rsg-coinflip',
+        refId: `${round.roundId}:cashout`,
+        idempotencyKey: `${round.roundId}:cashout`,
+        endpoint: '/api/games/rsg-coinflip/cashout',
+        seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
+        seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
+        meta: { streak: round.streak, multiplier: mult },
+      });
+      syncRsgUserWallet(uid, tx.wallet);
+      recordVerifiedGameLeaderboardStat('rsg-coinflip', uid, round.betAmount, winAmount);
+      return res.json({ status: "ok", winAmount, multiplier: mult, balance: tx.wallet.coins, walletVersion: tx.wallet.version });
+    } catch (err) {
+      return sendEconomyTxError(res, err, "تعذر سحب الأرباح");
+    }
+  });
+
+  app.post("/api/games/rsg-coinflip/auto-round", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    if (!enforceGameRateLimit(res, uid, 'rsg-coinflip')) return;
+    const policy = getRegisteredGamePolicy('rsg-coinflip')!;
+    const check = isValidGameBetAmount(policy, req.body?.betAmount);
+    if (!check.valid) return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
+    const rawPicks = Array.isArray(req.body?.picks) ? req.body.picks.slice(0, RSG_COINFLIP_MAX_FLIPS) : [];
+    if (rawPicks.length < 1) return res.status(400).json({ error: "اختر عملة واحدة على الأقل" });
+    const picks: Array<'heads' | 'tails'> = rawPicks.map((p: any) => (p === 'tails' ? 'tails' : 'heads'));
+    const results: Array<'heads' | 'tails'> = picks.map(() => rollCoinflipSideCSPRNG());
+    const won = results.every((r, i) => r === picks[i]);
+    const mult = getCoinflipMultiplier(picks.length);
+    const winAmount = won ? Math.floor(check.amount * mult) : 0;
+    const refId = `cfa_${uid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+    try {
+      const tx = economyDb.executeAtomicGameOps({
+        userId: uid,
+        debitAmount: check.amount,
+        creditAmount: winAmount,
+        gameKey: 'rsg-coinflip',
+        debitReason: 'game_bet:rsg-coinflip',
+        creditReason: 'game_win:rsg-coinflip',
+        refId,
+        idempotencyKey: refId,
+        endpoint: '/api/games/rsg-coinflip/auto-round',
+        seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
+        seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
+        meta: { flips: picks.length, won, multiplier: won ? mult : 0 },
+      });
+      syncRsgUserWallet(uid, tx.wallet);
+      recordVerifiedGameLeaderboardStat('rsg-coinflip', uid, check.amount, winAmount);
+      return res.json({ status: "ok", results, won, multiplier: mult, winAmount, balance: tx.wallet.coins, walletVersion: tx.wallet.version });
+    } catch (err) {
+      return sendEconomyTxError(res, err, "تعذر تنفيذ جولة العملة التلقائية");
+    }
+  });
+
+  // --- KENO ---
+  app.get("/api/games/rsg-keno/session", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const wallet = economyDb.ensureWallet(Number(caller.id), getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+    return res.json({ status: "ok", balance: wallet.coins, walletVersion: wallet.version });
+  });
+
+  app.get("/api/games/rsg-keno/paytable", (req, res) => {
+    const picksCount = Math.max(1, Math.min(10, Math.floor(Number(req.query.picks) || 10)));
+    const level = Math.max(0, Math.min(3, Math.floor(Number(req.query.level) || 1)));
+    return res.json({ status: "ok", paytable: getKenoPaytableRow(picksCount, level) });
+  });
+
+  app.post("/api/games/rsg-keno/play", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    const uid = Number(caller.id);
+    if (!enforceGameRateLimit(res, uid, 'rsg-keno')) return;
+    const policy = getRegisteredGamePolicy('rsg-keno')!;
+    const check = isValidGameBetAmount(policy, req.body?.betAmount);
+    if (!check.valid) return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
+    const rawPicks = Array.isArray(req.body?.picks) ? req.body.picks : [];
+    const picks = Array.from(
+      new Set(rawPicks.map((n: any) => Math.floor(Number(n))).filter((n: number) => n >= 1 && n <= 40))
+    ).slice(0, 10) as number[];
+    if (picks.length < 1) return res.status(400).json({ error: "اختر من رقم واحد إلى 10 أرقام أولاً" });
+    const level = Math.max(0, Math.min(3, Math.floor(Number(req.body?.level) || 0)));
+    const outcome = drawKenoCSPRNG(picks, level);
+    const winAmount = Math.floor(check.amount * outcome.multiplier);
+    const idemKey = getRequestIdemKey(req) || `kn_${uid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+    try {
+      const tx = economyDb.executeAtomicGameOps({
+        userId: uid,
+        debitAmount: check.amount,
+        creditAmount: winAmount,
+        gameKey: 'rsg-keno',
+        debitReason: 'game_bet:rsg-keno',
+        creditReason: 'game_win:rsg-keno',
+        refId: idemKey,
+        idempotencyKey: idemKey,
+        endpoint: '/api/games/rsg-keno/play',
+        seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
+        seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
+        meta: { picksCount: picks.length, level, hits: outcome.hits, multiplier: outcome.multiplier },
+      });
+      syncRsgUserWallet(uid, tx.wallet);
+      recordVerifiedGameLeaderboardStat('rsg-keno', uid, check.amount, winAmount);
+      return res.json({
+        status: "ok",
+        pool: outcome.pool,
+        hits: outcome.hits,
+        multiplier: outcome.multiplier,
+        paytable: outcome.paytable,
+        winAmount,
+        balance: tx.wallet.coins,
+        walletVersion: tx.wallet.version,
+      });
+    } catch (err) {
+      return sendEconomyTxError(res, err, "تعذر تنفيذ سحب كينو");
     }
   });
 
@@ -8748,6 +9856,7 @@ async function startServer() {
             ...(r.maxSeats ? { maxSeats: Number(r.maxSeats) } : {}),
             ...(r.country ? { country: String(r.country) } : {}),
             ...(r.levelBadge ? { levelBadge: Number(r.levelBadge) } : {}),
+            ...(Array.isArray(r.adminIds) ? { adminIds: Array.from(new Set(r.adminIds.map(Number).filter((n: number) => Number.isFinite(n) && n > 0))) } : {}),
             ...(typeof r.isLocked === 'boolean' ? { isLocked: r.isLocked } : {}),
             ...(r.lockReason ? { lockReason: String(r.lockReason) } : {}),
             ...(typeof r.freeMicMode === 'boolean' ? { freeMicMode: r.freeMicMode } : {}),
@@ -8976,6 +10085,20 @@ async function startServer() {
           delete entry.user.rechargeAgencyGrantedBy;
           delete entry.user.rechargeAgencyNote;
           entry.user.rechargeAgencyLogs = [];
+          const incomingAvatar = String(entry.user.avatar || '');
+          const isIncomingAnimated =
+            /^data:image\/(gif|apng);/i.test(incomingAvatar) ||
+            /\.gif(\?|$|#)/i.test(incomingAvatar) ||
+            /\.apng(\?|$|#)/i.test(incomingAvatar) ||
+            (incomingAvatar.startsWith('data:image/webp;base64,') && (() => {
+              try {
+                const raw = Buffer.from(incomingAvatar.split(',')[1].slice(0, 64), 'base64').toString('ascii');
+                return raw.includes('ANIM') || raw.includes('VP8X');
+              } catch { return false; }
+            })());
+          if (isIncomingAnimated) {
+            entry.user.avatar = 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150';
+          }
           registeredUsersStore.push(normalizeUserEntry(entry));
         } else {
           const existingEntry = registeredUsersStore[idx];
@@ -9051,6 +10174,25 @@ async function startServer() {
               ...(existingEntry?.user?.rechargeAgencyGrantedBy ? { rechargeAgencyGrantedBy: existingEntry.user.rechargeAgencyGrantedBy } : {}),
               ...(existingEntry?.user?.rechargeAgencyNote ? { rechargeAgencyNote: existingEntry.user.rechargeAgencyNote } : {}),
               rechargeAgencyLogs: Array.isArray(existingEntry?.user?.rechargeAgencyLogs) ? existingEntry.user.rechargeAgencyLogs : [],
+              avatar: (() => {
+                const effVipLvl = serverVipExpiresAt && Date.now() > serverVipExpiresAt ? 0 : serverVipLevel;
+                const canUseAnimated = effVipLvl >= 6 && effVipLvl <= 8;
+                const cand = String(entry.user.avatar || '');
+                const isAnim =
+                  /^data:image\/(gif|apng);/i.test(cand) ||
+                  /\.gif(\?|$|#)/i.test(cand) ||
+                  /\.apng(\?|$|#)/i.test(cand) ||
+                  (cand.startsWith('data:image/webp;base64,') && (() => {
+                    try {
+                      const raw = Buffer.from(cand.split(',')[1].slice(0, 64), 'base64').toString('ascii');
+                      return raw.includes('ANIM') || raw.includes('VP8X');
+                    } catch { return false; }
+                  })());
+                if (isAnim && !canUseAnimated) {
+                  return existingEntry?.user?.avatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150';
+                }
+                return entry.user.avatar || existingEntry?.user?.avatar;
+              })(),
               activityStreakDays: Number(existingEntry?.user?.activityStreakDays || 0),
               bestActivityStreakDays: Number(existingEntry?.user?.bestActivityStreakDays || 0),
               totalActiveDays: Math.max(Number(existingEntry?.user?.totalActiveDays || 0), mergedActiveDateKeys.length),
@@ -12191,27 +13333,61 @@ async function startServer() {
 
     if (Array.isArray(rooms)) {
       const now = Date.now();
+      const incomingById = new Map<string, any>();
+      for (const r of rooms) {
+        if (r && r.id !== undefined && String(r.id).trim() !== '') {
+          incomingById.set(String(r.id), r);
+        }
+      }
+      const touchedIds = new Set<string>();
       let updatedRooms: any[];
       if (isOwner || isStaffRoomMgr) {
-        updatedRooms = rooms.map((r: any) => ({ ...r, updatedAt: now }));
-      } else {
-        const incomingById = new Map<string, any>();
-        for (const r of rooms) {
-          if (r && r.id !== undefined) incomingById.set(String(r.id), r);
+        const allowDelete = Boolean(req.body?.allowDelete === true);
+        if (allowDelete) {
+          updatedRooms = rooms.map((r: any) => ({ ...r, updatedAt: now }));
+        } else {
+          // Safe merge: never let a stale/partial client rooms list wipe other users' created rooms
+          updatedRooms = roomsStore.map((existing: any) => {
+            const key = String(existing.id);
+            const inc = incomingById.get(key);
+            if (inc) {
+              touchedIds.add(key);
+              const normalizedAdmins = Array.isArray(inc.adminIds)
+                ? Array.from(new Set(inc.adminIds.map(Number).filter((n: number) => Number.isFinite(n) && n > 0 && n !== Number(existing.ownerId))))
+                : existing.adminIds;
+              return { ...existing, ...inc, ...(normalizedAdmins !== undefined ? { adminIds: normalizedAdmins } : {}), updatedAt: now };
+            }
+            return existing;
+          });
+          for (const [key, inc] of incomingById.entries()) {
+            if (!touchedIds.has(key) && inc && inc.name && inc.image) {
+              updatedRooms.push({ ...inc, updatedAt: now });
+            }
+          }
         }
+      } else {
         updatedRooms = roomsStore.map((existing: any) => {
           const inc = incomingById.get(String(existing.id));
           if (inc && String(existing.ownerId) === callerId) {
-            return { ...existing, ...inc, ownerId: existing.ownerId, updatedAt: now };
+            const normalizedAdmins = Array.isArray(inc.adminIds)
+              ? Array.from(new Set(inc.adminIds.map(Number).filter((n: number) => Number.isFinite(n) && n > 0 && n !== Number(existing.ownerId))))
+              : existing.adminIds;
+            return { ...existing, ...inc, ownerId: existing.ownerId, ...(normalizedAdmins !== undefined ? { adminIds: normalizedAdmins } : {}), updatedAt: now };
           }
           return existing;
         });
       }
       roomsStore = updatedRooms;
       saveLocalBackup();
+      void syncAppDataToCloudSql(buildCloudSqlSyncPayload()).catch((err) => {
+        console.error("[Cloud SQL] Immediate room sync flush warning:", err);
+      });
 
       // Instantly broadcast room & background changes to all connected clients in real-time
-      for (const r of updatedRooms) {
+      const roomsToBroadcast = (isOwner || isStaffRoomMgr)
+        ? updatedRooms.filter((r: any) => incomingById.has(String(r.id)))
+        : updatedRooms.filter((r: any) => incomingById.has(String(r.id)) && String(r.ownerId) === callerId);
+      for (const r of roomsToBroadcast) {
         const roomId = Number(r.id);
         const detail = ensureRoomDetail(roomId, r);
         detail.background = r.background;
@@ -12339,10 +13515,14 @@ async function startServer() {
     }
 
     saveLocalBackup();
+    void syncAppDataToCloudSql(buildCloudSqlSyncPayload()).catch((err) => {
+      console.error("[Cloud SQL] Immediate room create flush warning:", err);
+    });
 
     const callerId = String(getVerifiedCaller(req)?.id || '');
     res.json({
       status: "ok",
+      room: sanitizeRoomForPublic(newRoom, callerId),
       rooms: roomsStore.map((r: any) => sanitizeRoomForPublic(r, callerId)),
       roomDetails: roomDetailsStore
     });
@@ -17152,9 +18332,10 @@ async function startServer() {
   const executeLudoRollInternal = (game: any, playerIdx: number, now: number, forcedDice?: number) => {
     const player = game.players[playerIdx];
     const cfg = game.ludoConfig || { mode: "quick", pieceCount: 2, magicEnabled: false };
-    let dice = 1 + Math.floor(Math.random() * 6);
+    let dice = 1 + crypto.randomInt(6);
     if (
       typeof forcedDice === "number" &&
+      Number.isInteger(forcedDice) &&
       forcedDice >= 1 &&
       forcedDice <= 6 &&
       cfg.magicEnabled &&
@@ -17429,22 +18610,25 @@ async function startServer() {
   });
 
   app.post("/api/rooms/:roomId/group-game", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    if (!caller) {
+      return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
+    }
     const roomIdNum = Number(req.params.roomId);
     const {
       action,
       kind,
-      userId,
-      userName,
-      userAvatar,
       answerIndex,
       ludoConfig,
       pieceIndex,
       magicDiceValue,
     } = req.body || {};
-    const uIdNum = Number(userId);
+    const uIdNum = Number(caller.id);
     if (!roomIdNum || !uIdNum) {
       return res.status(400).json({ error: "بيانات اللعبة غير صالحة" });
     }
+    const userName = String(caller.name || `عضو #${uIdNum}`);
+    const userAvatar = String(caller.avatar || "");
     const roomMeta = roomsStore.find((r: any) => Number(r.id) === roomIdNum);
     const detail = ensureRoomDetail(roomIdNum, roomMeta);
     const key = String(roomIdNum);
@@ -17457,6 +18641,18 @@ async function startServer() {
         (req.body?.expectedGameId && game && String(game.id) !== String(req.body.expectedGameId))
       ) {
         return res.json({ status: "ok", game });
+      }
+      if (game) {
+        const isHostOrMod = Number(game.hostId) === uIdNum || isRoomModerator(roomMeta, String(uIdNum));
+        const isJoined = Array.isArray(game.players) && game.players.some((p: any) => Number(p.userId) === uIdNum);
+        const humanCount = Array.isArray(game.players) ? game.players.filter((p: any) => !p.isBot).length : 0;
+        const canClose =
+          isHostOrMod ||
+          (game.status === "finished" && isJoined) ||
+          (game.kind === "ludo" && isJoined && humanCount <= 1);
+        if (!canClose) {
+          return res.status(403).json({ error: "غير مصرح لك بإغلاق هذه اللعبة" });
+        }
       }
       clearLudoRoomTimer(key);
       if (game && game.kind === "ludo" && game.status !== "finished") {
@@ -17471,6 +18667,13 @@ async function startServer() {
 
     if (action === "create") {
       const gKind = kind === "quiz" ? "quiz" : kind === "wheel" ? "wheel" : "ludo";
+      if (game && game.kind === "ludo" && game.status === "playing") {
+        const isHostOrMod = Number(game.hostId) === uIdNum || isRoomModerator(roomMeta, String(uIdNum));
+        const humanCount = Array.isArray(game.players) ? game.players.filter((p: any) => !p.isBot).length : 0;
+        if (!isHostOrMod && humanCount > 1) {
+          return res.status(409).json({ error: "توجد مباراة جارية حالياً في الغرفة" });
+        }
+      }
       if (game && game.kind === "ludo" && game.status !== "finished") {
         refundLudoLobbyBets(game);
       }
@@ -17733,6 +18936,9 @@ async function startServer() {
       }
       game.updatedAt = now;
     } else if (action === "add_bot" && game.kind === "ludo" && game.status === "lobby") {
+      if (Number(game.hostId) !== uIdNum && !isRoomModerator(roomMeta, String(uIdNum))) {
+        return res.status(403).json({ error: "فقط منشئ الطاولة يمكنه إضافة بوت" });
+      }
       if (game.players.length >= 4) {
         return res.status(400).json({ error: "الطاولة ممتلئة (4 لاعبين)" });
       }
@@ -17761,6 +18967,14 @@ async function startServer() {
       game.updatedAt = now;
     } else if (action === "start") {
       if (game.kind === "ludo") {
+        const isHostOrMod = Number(game.hostId) === uIdNum || isRoomModerator(roomMeta, String(uIdNum));
+        const isJoined = Array.isArray(game.players) && game.players.some((p: any) => Number(p.userId) === uIdNum);
+        if (game.status === "lobby" && !isHostOrMod) {
+          return res.status(403).json({ error: "فقط منشئ الطاولة يمكنه بدء المباراة" });
+        }
+        if (game.status === "finished" && !isHostOrMod && !isJoined) {
+          return res.status(403).json({ error: "فقط لاعبو الطاولة يمكنهم إعادة الجولة" });
+        }
         if (game.status === "playing") {
           return res.status(400).json({ error: "المباراة جارية بالفعل" });
         }
@@ -18048,6 +19262,8 @@ async function startServer() {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.setHeader('Service-Worker-Allowed', '/');
     } else if (req.path === '/' || req.path === '/index.html') {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    } else if (req.path.startsWith('/rsg-games/') && (req.path.endsWith('.html') || req.path.endsWith('.js'))) {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     }
     next();

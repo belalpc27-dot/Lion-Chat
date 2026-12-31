@@ -385,6 +385,17 @@ export class EconomyDatabase {
         last_barrel_at INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS fishing_caught_fish (
+        user_id INTEGER NOT NULL,
+        fish_id TEXT NOT NULL,
+        fish_type TEXT NOT NULL,
+        payout INTEGER NOT NULL DEFAULT 0,
+        caught_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, fish_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_fishing_caught_at ON fishing_caught_fish(caught_at);
     `);
 
     // Safe additive migrations for pre-existing SQLite databases
@@ -1060,7 +1071,7 @@ export class EconomyDatabase {
     });
   }
 
-  public getSkyThroneSession(userId: number): SkyThroneSessionRecord {
+  private getSkyThroneSessionUnsafe(userId: number): SkyThroneSessionRecord {
     const uid = Math.floor(Number(userId));
     const row = this.db.prepare('SELECT * FROM sky_throne_sessions WHERE user_id = ?').get(uid);
     if (!row) {
@@ -1089,7 +1100,7 @@ export class EconomyDatabase {
     };
   }
 
-  public saveSkyThroneSession(session: SkyThroneSessionRecord): void {
+  private saveSkyThroneSessionUnsafe(session: SkyThroneSessionRecord): void {
     this.db
       .prepare(
         `INSERT INTO sky_throne_sessions
@@ -1116,6 +1127,90 @@ export class EconomyDatabase {
         Math.max(0, Math.floor(session.totalSpins)),
         Date.now()
       );
+  }
+
+  public getSkyThroneSession(userId: number): SkyThroneSessionRecord {
+    return this.getSkyThroneSessionUnsafe(userId);
+  }
+
+  public saveSkyThroneSession(session: SkyThroneSessionRecord): void {
+    this.saveSkyThroneSessionUnsafe(session);
+  }
+
+  public executeSkyThroneSpinAtomic<T>(params: {
+    userId: number;
+    idempotencyKey: string;
+    endpoint: string;
+    seedCoins?: number;
+    seedDiamonds?: number;
+    resolveSpin: (session: SkyThroneSessionRecord) => {
+      debitAmount: number;
+      creditAmount: number;
+      debitReason: string;
+      creditReason: string;
+      meta: Record<string, unknown>;
+      nextSession: SkyThroneSessionRecord;
+      payloadWithoutWallet: T;
+    };
+  }): {
+    replayed: boolean;
+    cachedResponse?: unknown;
+    wallet: WalletRecord;
+    session: SkyThroneSessionRecord;
+    payloadWithoutWallet?: T;
+  } {
+    return this.runTransaction(() => {
+      const cached = this.getCachedIdempotency(params.idempotencyKey, params.userId, params.endpoint);
+      if (cached !== null) {
+        const wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+        const session = this.getSkyThroneSessionUnsafe(params.userId);
+        return { replayed: true, cachedResponse: cached, wallet, session };
+      }
+
+      const session = this.getSkyThroneSessionUnsafe(params.userId);
+      const outcome = params.resolveSpin({ ...session });
+
+      let wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+      if (outcome.debitAmount > 0) {
+        wallet = this.applyDeltaUnsafe({
+          userId: params.userId,
+          currency: 'coins',
+          delta: -Math.floor(outcome.debitAmount),
+          reason: outcome.debitReason,
+          refType: 'game_round',
+          refId: params.idempotencyKey,
+          actorUserId: params.userId,
+          idempotencyKey: `debit:${params.idempotencyKey}`,
+          seedCoins: params.seedCoins,
+          seedDiamonds: params.seedDiamonds,
+          meta: outcome.meta,
+        }).wallet;
+      }
+
+      if (outcome.creditAmount > 0) {
+        wallet = this.applyDeltaUnsafe({
+          userId: params.userId,
+          currency: 'coins',
+          delta: Math.floor(outcome.creditAmount),
+          reason: outcome.creditReason,
+          refType: 'game_round',
+          refId: params.idempotencyKey,
+          actorUserId: params.userId,
+          idempotencyKey: `credit:${params.idempotencyKey}`,
+          seedCoins: params.seedCoins,
+          seedDiamonds: params.seedDiamonds,
+          meta: outcome.meta,
+        }).wallet;
+      }
+
+      this.saveSkyThroneSessionUnsafe(outcome.nextSession);
+      return {
+        replayed: false,
+        wallet,
+        session: outcome.nextSession,
+        payloadWithoutWallet: outcome.payloadWithoutWallet,
+      };
+    });
   }
 
   private getFishingSessionUnsafe(userId: number): FishingSessionRecord {
@@ -1348,15 +1443,49 @@ export class EconomyDatabase {
     });
   }
 
+  private isFishingFishCaughtUnsafe(userId: number, fishId: string): boolean {
+    const cleanId = String(fishId || '').trim();
+    if (!cleanId) return false;
+    const row = this.db
+      .prepare('SELECT 1 AS found FROM fishing_caught_fish WHERE user_id = ? AND fish_id = ?')
+      .get(Math.floor(userId), cleanId);
+    return Boolean(row);
+  }
+
+  private claimFishingFishUnsafe(userId: number, fishId: string, fishType: string, payout: number): boolean {
+    const cleanId = String(fishId || '').trim();
+    if (!cleanId) return true;
+    const res = this.db
+      .prepare(
+        'INSERT OR IGNORE INTO fishing_caught_fish (user_id, fish_id, fish_type, payout, caught_at) VALUES (?, ?, ?, ?, ?)'
+      )
+      .run(Math.floor(userId), cleanId, String(fishType || ''), Math.max(0, Math.floor(Number(payout) || 0)), Date.now());
+    return Number(res.changes || 0) > 0;
+  }
+
   /**
    * Executes an entire fishing frame step (pending fire debits + hit rolls +
    * optional verified barrel explosion) inside ONE atomic SQLite transaction
-   * so /fire and /catch can never race or drop coins.
+   * with idempotency-key replay protection and per-fishId single-capture guarantee.
    */
   public applyFishingAtomicStep<T>(params: {
     userId: number;
     fireDebits: Array<{ mode: 'bullet' | 'hook' | 'laser'; power: number; count: number; totalCost: number }>;
-    resolveWithSession: (sess: FishingSessionRecord) => {
+    idempotencyKey?: string | null;
+    endpoint?: string;
+    buildCachedResponse?: (ctx: {
+      wallet: WalletRecord;
+      session: FishingSessionRecord;
+      charged: number;
+      result: NoInfer<T>;
+    }) => unknown;
+    resolveWithSession: (
+      sess: FishingSessionRecord,
+      fishGuard: {
+        isCaught: (fishId: string) => boolean;
+        claim: (fishId: string, fishType: string, payout: number) => boolean;
+      }
+    ) => {
       consumeBudget: number;
       payout: number;
       leadFishType: string;
@@ -1369,8 +1498,31 @@ export class EconomyDatabase {
     };
     seedCoins?: number;
     seedDiamonds?: number;
-  }): { wallet: WalletRecord; session: FishingSessionRecord; charged: number; result: T } {
+  }): {
+    wallet: WalletRecord;
+    session: FishingSessionRecord;
+    charged: number;
+    result: T;
+    replayed?: boolean;
+    cachedResponse?: unknown;
+  } {
     return this.runTransaction(() => {
+      if (params.idempotencyKey && params.endpoint) {
+        const cached = this.getCachedIdempotency(params.idempotencyKey, params.userId, params.endpoint);
+        if (cached !== null) {
+          const wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
+          const sess = this.getFishingSessionUnsafe(params.userId);
+          return {
+            wallet,
+            session: sess,
+            charged: 0,
+            result: null as unknown as T,
+            replayed: true,
+            cachedResponse: cached,
+          };
+        }
+      }
+
       const sess = this.getFishingSessionUnsafe(params.userId);
       let charged = 0;
 
@@ -1411,7 +1563,13 @@ export class EconomyDatabase {
         }
       }
 
-      const outcome = params.resolveWithSession({ ...sess });
+      const fishGuard = {
+        isCaught: (fishId: string) => this.isFishingFishCaughtUnsafe(params.userId, fishId),
+        claim: (fishId: string, fishType: string, payout: number) =>
+          this.claimFishingFishUnsafe(params.userId, fishId, fishType, payout),
+      };
+
+      const outcome = params.resolveWithSession({ ...sess }, fishGuard);
       const consume = Math.max(0, Math.min(sess.firedBudget, Math.floor(Number(outcome.consumeBudget) || 0)));
       sess.firedBudget = Math.max(0, sess.firedBudget - consume);
 
@@ -1445,6 +1603,7 @@ export class EconomyDatabase {
           refType: 'fishing_catch',
           refId: outcome.leadFishType,
           actorUserId: params.userId,
+          idempotencyKey: params.idempotencyKey ? `fishing_win:${params.idempotencyKey}` : null,
           seedCoins: params.seedCoins,
           seedDiamonds: params.seedDiamonds,
           meta: { fishType: outcome.leadFishType, awardedMult: outcome.topMult },
@@ -1454,7 +1613,18 @@ export class EconomyDatabase {
         wallet = this.ensureWalletUnsafe(params.userId, params.seedCoins, params.seedDiamonds);
       }
       this.saveFishingSessionUnsafe(sess);
-      return { wallet, session: sess, charged, result: outcome.result };
+
+      if (params.idempotencyKey && params.endpoint && params.buildCachedResponse) {
+        const cachedPayload = params.buildCachedResponse({
+          wallet,
+          session: sess,
+          charged,
+          result: outcome.result,
+        });
+        this.saveIdempotency(params.idempotencyKey, params.userId, params.endpoint, cachedPayload);
+      }
+
+      return { wallet, session: sess, charged, result: outcome.result, replayed: false };
     });
   }
 
@@ -1541,6 +1711,7 @@ export class EconomyDatabase {
   public pruneOldIdempotencyKeys(maxAgeMs = 7 * 24 * 60 * 60 * 1000): number {
     const cutoff = Date.now() - maxAgeMs;
     const res = this.db.prepare('DELETE FROM idempotency_keys WHERE created_at < ?').run(cutoff);
+    this.db.prepare('DELETE FROM fishing_caught_fish WHERE caught_at < ?').run(Date.now() - 24 * 60 * 60 * 1000);
     return Number(res.changes || 0);
   }
 }

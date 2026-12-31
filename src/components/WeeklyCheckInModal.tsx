@@ -135,7 +135,20 @@ export const WeeklyCheckInModal: React.FC<WeeklyCheckInModalProps> = React.memo(
 
   useEffect(() => {
     if (!isOpen || !user?.id || Number(user.id) <= 0) return;
-    // If initialStatus is already supplied by parent (App.tsx), avoid redundant network fetch and mid-animation re-renders
+    const cacheKey = `weekly_checkin_claimed_${user.id}`;
+    const localTodayKey = new Date().toISOString().slice(0, 10);
+    const isLocallyClaimed = localStorage.getItem(cacheKey) === localTodayKey;
+    if (isLocallyClaimed) {
+      setStatus((prev) => prev ? { ...prev, claimedToday: true, todayKey: localTodayKey } : {
+        todayKey: localTodayKey,
+        claimedToday: true,
+        streakDays: Math.max(1, Number(user?.weeklyCheckInStreak || 1)),
+        nextClaimDay: Math.max(1, Math.min(7, Number(user?.weeklyCheckInStreak || 1))),
+        totalDays: Math.max(0, Number(user?.weeklyCheckInTotalDays || 0)),
+      });
+      return;
+    }
+
     if (initialStatus) return;
 
     let cancelled = false;
@@ -146,13 +159,22 @@ export const WeeklyCheckInModal: React.FC<WeeklyCheckInModalProps> = React.memo(
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data || data.status !== 'ok') return;
+        const todayKey = String(data.todayKey || '');
+        const claimedToday = Boolean(data.claimedToday);
         const next: WeeklyCheckInStatusPayload = {
-          todayKey: String(data.todayKey || ''),
-          claimedToday: Boolean(data.claimedToday),
+          todayKey,
+          claimedToday,
           streakDays: Math.max(0, Number(data.streakDays || 0)),
           nextClaimDay: Math.max(1, Math.min(7, Number(data.nextClaimDay || 1))),
           totalDays: Math.max(0, Number(data.totalDays || 0)),
         };
+        try {
+          if (claimedToday && todayKey) {
+            localStorage.setItem(cacheKey, todayKey);
+          } else if (!claimedToday && localStorage.getItem(cacheKey) === todayKey) {
+            localStorage.removeItem(cacheKey);
+          }
+        } catch {}
         setStatus((prev) => {
           if (
             prev &&
@@ -181,7 +203,11 @@ export const WeeklyCheckInModal: React.FC<WeeklyCheckInModalProps> = React.memo(
   }, [isOpen, user?.id, initialStatus]);
 
   const streakDays = status ? status.streakDays : Math.max(0, Number(user?.weeklyCheckInStreak || 0));
-  const claimedToday = Boolean(status?.claimedToday);
+  const claimedToday = Boolean(
+    status?.claimedToday ||
+      (status?.todayKey && localStorage.getItem(`weekly_checkin_claimed_${user?.id}`) === status.todayKey) ||
+      localStorage.getItem(`weekly_checkin_claimed_${user?.id}`) === new Date().toISOString().slice(0, 10)
+  );
   const nextClaimDay = status ? status.nextClaimDay : Math.min(7, Math.max(1, streakDays + 1));
 
   const isDayClaimed = (day: number) => {

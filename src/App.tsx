@@ -89,6 +89,7 @@ const loadFishingModule = () => import('./components/FishingGame.tsx');
 const loadBearFeastModule = () => import('./components/BearFeastWheel.tsx');
 const loadSlotsSpinModule = () => import('./components/SlotsSpinGame.tsx');
 const loadSkyThroneModule = () => import('./components/SkyThroneGame.tsx');
+const loadRsgMiniGameModule = () => import('./components/RsgMiniGameModal.tsx');
 
 const Fruit77 = lazy(() => loadFruit77Module().then((m) => ({ default: m.Fruit77 })));
 const FruitGridGame = lazy(() => loadFruitGridModule().then((m) => ({ default: m.FruitGridGame })));
@@ -96,6 +97,11 @@ const FishingGame = lazy(() => loadFishingModule().then((m) => ({ default: m.Fis
 const BearFeastWheel = lazy(() => loadBearFeastModule().then((m) => ({ default: m.BearFeastWheel })));
 const SlotsSpinGame = lazy(() => loadSlotsSpinModule().then((m) => ({ default: m.SlotsSpinGame })));
 const SkyThroneGame = lazy(() => loadSkyThroneModule().then((m) => ({ default: m.SkyThroneGame })));
+const RsgMiniGameModal = lazy(() => loadRsgMiniGameModule().then((m) => ({ default: m.RsgMiniGameModal })));
+
+const RSG_CRASH_COVER = '/rsg-games/crash_icon.png';
+const RSG_COINFLIP_COVER = '/rsg-games/coinflip_icon.png';
+const RSG_KENO_COVER = '/rsg-games/keno_icon.png';
 const REMOVED_EXTERNAL_GAME_IDS = new Set([
   'dragon_tiger', 'rocket_rush', 'party_roulette', 'teen_patti', 'lucky_drop',
   'ludo', 'fortune_choice', 'camel_racing', 'horse_racing', 'car_racing',
@@ -110,6 +116,9 @@ const DEFAULT_ORIGINAL_BUTTONS = [
   { id: 'bear_feast', name: 'وليمة الدب 🐻', image: BEAR_FEAST_COVER },
   { id: 'fishing', name: 'صيد السمك ⚓', image: FISHING_COVER },
   { id: 'fruit77', name: 'عجلة Fruit77 🎰', image: FRUIT77_COVER },
+  { id: 'rsg_crash', name: 'Crash 🚀', image: RSG_CRASH_COVER },
+  { id: 'rsg_coinflip', name: 'Coinflip 🪙', image: RSG_COINFLIP_COVER },
+  { id: 'rsg_keno', name: 'Keno 🎱', image: RSG_KENO_COVER },
 ];
 function getSafeExternalHttpUrl(rawUrl?: string | null): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
@@ -163,6 +172,12 @@ function sanitizeCustomButtonsList(list: any[]): any[] {
         nextImage = FISHING_COVER;
       } else if (b.id === 'fruit77' && (!rawImg || rawImg.startsWith('/games/covers/'))) {
         nextImage = FRUIT77_COVER;
+      } else if (b.id === 'rsg_crash' && !rawImg) {
+        nextImage = RSG_CRASH_COVER;
+      } else if (b.id === 'rsg_coinflip' && !rawImg) {
+        nextImage = RSG_COINFLIP_COVER;
+      } else if (b.id === 'rsg_keno' && !rawImg) {
+        nextImage = RSG_KENO_COVER;
       } else if (rawImg.startsWith('/games/covers/')) {
         nextImage = '';
       }
@@ -178,6 +193,15 @@ function sanitizeCustomButtonsList(list: any[]): any[] {
   }
   if (cleaned.length > 0 && !cleaned.some((b) => b.id === 'sky_throne')) {
     cleaned.unshift({ id: 'sky_throne', name: 'عرش السماء ⚡', image: SKY_THRONE_COVER });
+  }
+  if (cleaned.length > 0 && !cleaned.some((b) => b.id === 'rsg_crash')) {
+    cleaned.push({ id: 'rsg_crash', name: 'Crash 🚀', image: RSG_CRASH_COVER });
+  }
+  if (cleaned.length > 0 && !cleaned.some((b) => b.id === 'rsg_coinflip')) {
+    cleaned.push({ id: 'rsg_coinflip', name: 'Coinflip 🪙', image: RSG_COINFLIP_COVER });
+  }
+  if (cleaned.length > 0 && !cleaned.some((b) => b.id === 'rsg_keno')) {
+    cleaned.push({ id: 'rsg_keno', name: 'Keno 🎱', image: RSG_KENO_COVER });
   }
   return cleaned.length > 0 ? cleaned : DEFAULT_ORIGINAL_BUTTONS;
 }
@@ -676,6 +700,27 @@ export const compressImageFile = (
     };
     reader.readAsDataURL(file);
   });
+};
+
+const isAnimatedImageDataUrl = (dataUrl?: string | null): boolean => {
+  if (!dataUrl || typeof dataUrl !== 'string') return false;
+  const trimmed = dataUrl.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('data:image/gif;')) return true;
+  if (lower.startsWith('data:image/apng;')) return true;
+  if (lower.startsWith('data:image/webp;base64,')) {
+    try {
+      const b64 = trimmed.slice(trimmed.indexOf(',') + 1, trimmed.indexOf(',') + 256);
+      const bin = atob(b64);
+      if (bin.includes('ANIM')) return true;
+      const vp8xIdx = bin.indexOf('VP8X');
+      if (vp8xIdx !== -1 && vp8xIdx + 8 < bin.length) {
+        const flags = bin.charCodeAt(vp8xIdx + 8);
+        if ((flags & 0x02) !== 0) return true;
+      }
+    } catch {}
+  }
+  return false;
 };
 
 // --- Banners Initialization ---
@@ -1186,7 +1231,7 @@ export default function App() {
 
     setActiveRoom(updatedRoom);
 
-    const updatedRooms = rooms.map(r => r.id === activeRoom.id ? updatedRoom : r);
+    const updatedRooms = rooms.map(r => String(r.id) === String(activeRoom.id) ? updatedRoom : r);
     handleUpdateRooms(updatedRooms);
 
     setShowEditRoomModal(false);
@@ -1207,7 +1252,7 @@ export default function App() {
       : [...currentAdmins, Number(targetUserId)];
     const updatedRoom: Room = { ...activeRoom, adminIds: nextAdmins };
     setActiveRoom(updatedRoom);
-    handleUpdateRooms(rooms.map((r) => (r.id === activeRoom.id ? updatedRoom : r)));
+    handleUpdateRooms(rooms.map((r) => (String(r.id) === String(activeRoom.id) ? updatedRoom : r)));
   };
 
   // Banners state
@@ -2254,6 +2299,10 @@ export default function App() {
   const userDismissedMusicDiscRef = useRef(false);
   const roomMusicAudioRef = useRef<HTMLAudioElement | null>(null);
   const loadedRoomMusicUrlRef = useRef<string>('');
+  const lastSyncedMusicSeekKeyRef = useRef<string>('');
+  const musicRetryCountRef = useRef<number>(0);
+  const musicRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recentlyCreatedRoomsRef = useRef<Map<string, { room: Room; createdAt: number }>>(new Map());
   const localRelayBlobUrlMapRef = useRef<Map<string, string>>(new Map());
   const activeRelayTaskRef = useRef<{
     roomId: string;
@@ -2630,6 +2679,14 @@ export default function App() {
           prev &&
           next &&
           prev.trackId === next.trackId &&
+          Number(next.updatedAt || 0) < Number(prev.updatedAt || 0)
+        ) {
+          return prev;
+        }
+        if (
+          prev &&
+          next &&
+          prev.trackId === next.trackId &&
           prev.isPlaying === next.isPlaying &&
           prev.updatedAt === next.updatedAt
         ) {
@@ -2758,12 +2815,30 @@ export default function App() {
     }
     if (next) {
       const nextMeta = getStoreEntranceById(next.entranceId, customEntrancesRef.current);
-      const nextDurationMs = nextMeta?.durationMs ? Math.max(2500, nextMeta.durationMs + 150) : 4850;
+      // Generous safety timeout while video buffers; reset cleanly once onPlaybackStarted fires
+      const nextDurationMs = nextMeta?.durationMs ? Math.max(4500, nextMeta.durationMs + 4500) : 9500;
       roomEntranceTimerRef.current = setTimeout(() => {
         playNextRoomEntrance();
       }, nextDurationMs);
     }
   }, []);
+
+  const handleEntrancePlaybackStarted = useCallback((durationMs: number) => {
+    if (!activeRoomEntranceRef.current) return;
+    if (roomEntranceTimerRef.current) clearTimeout(roomEntranceTimerRef.current);
+    const safeMs = Math.max(2500, Math.min(20000, Number(durationMs) || 5300) + 450);
+    roomEntranceTimerRef.current = setTimeout(() => {
+      playNextRoomEntrance();
+    }, safeMs);
+  }, [playNextRoomEntrance]);
+
+  const handleEntrancePlaybackFinished = useCallback(() => {
+    if (roomEntranceTimerRef.current) {
+      clearTimeout(roomEntranceTimerRef.current);
+      roomEntranceTimerRef.current = null;
+    }
+    playNextRoomEntrance();
+  }, [playNextRoomEntrance]);
 
   const enqueueRoomEntrance = useCallback((entry: ActiveRoomEntrance) => {
     if (!activeRoomRef.current || isRoomMinimizedRef.current) return;
@@ -2781,7 +2856,7 @@ export default function App() {
       activeRoomEntranceRef.current = entry;
       setActiveRoomEntrance(entry);
       if (roomEntranceTimerRef.current) clearTimeout(roomEntranceTimerRef.current);
-      const entryDurationMs = entMeta?.durationMs ? Math.max(2500, entMeta.durationMs + 150) : 4850;
+      const entryDurationMs = entMeta?.durationMs ? Math.max(4500, entMeta.durationMs + 4500) : 9500;
       roomEntranceTimerRef.current = setTimeout(() => {
         playNextRoomEntrance();
       }, entryDurationMs);
@@ -3327,11 +3402,11 @@ export default function App() {
   const [createRoomError, setCreateRoomError] = useState('');
   const [isCreatingRoom, setIsCreatingRoom] = useState(false);
 
-  // Derive if user already owns a room
-  const userOwnedRoom = rooms.find(r => r.ownerId === user.id);
-  const lastVisitedRoom = rooms.find(r => r.id === (recentVisitedRoomIds[0] || lastVisitedRoomId));
+  // Derive if user already owns a room (normalize ID types to prevent false missing-room prompts)
+  const userOwnedRoom = rooms.find(r => String(r.ownerId) === String(user.id));
+  const lastVisitedRoom = rooms.find(r => String(r.id) === String(recentVisitedRoomIds[0] || lastVisitedRoomId));
   const recentVisitedRooms = recentVisitedRoomIds
-    .map(id => rooms.find(r => r.id === id))
+    .map(id => rooms.find(r => String(r.id) === String(id)))
     .filter((r): r is Room => Boolean(r));
 
   const handleRoomImageUpload = (e: ChangeEvent<HTMLInputElement>) => {
@@ -3387,6 +3462,7 @@ export default function App() {
       ...(user.country?.trim() ? { country: user.country.trim() } : {})
     };
 
+    let savedRoom: Room = newRoom;
     try {
       const res = await fetch('/api/rooms', {
         method: 'POST',
@@ -3399,14 +3475,25 @@ export default function App() {
         setIsCreatingRoom(false);
         return;
       }
+      const data = await res.json().catch(() => null);
+      if (data?.room && data.room.id) {
+        savedRoom = data.room as Room;
+      }
     } catch (err) {
       console.error("Failed to sync room creation on server:", err);
+      setCreateRoomError('تعذر الاتصال بالخادم لحفظ الغرفة، يرجى المحاولة مرة أخرى');
+      setIsCreatingRoom(false);
+      return;
     }
 
-    const updatedRooms = [...rooms, newRoom];
+    recentlyCreatedRoomsRef.current.set(String(savedRoom.id), { room: savedRoom, createdAt: Date.now() });
+    const updatedRooms = [
+      ...rooms.filter((r) => String(r.id) !== String(savedRoom.id)),
+      savedRoom,
+    ];
     setRooms(updatedRooms);
     setShowCreateRoom(false);
-    void syncRoomCreateToFirestore(newRoom).catch(reportFirestoreSyncError);
+    void syncRoomCreateToFirestore(savedRoom).catch(reportFirestoreSyncError);
 
     // Reset fields cleanly
     setCreateRoomName('');
@@ -3417,7 +3504,7 @@ export default function App() {
     setIsCreatingRoom(false);
 
     // Auto-enter the room using full shared join flow
-    handleEnterRoom(newRoom);
+    handleEnterRoom(savedRoom);
   };
 
   // --- Real-time Seat Occupants & Social Engine ---
@@ -5315,6 +5402,21 @@ export default function App() {
     let openTimer: number | null = null;
     const controller = new AbortController();
 
+    const cacheKey = `weekly_checkin_claimed_${uidStr}`;
+    const localTodayKey = new Date().toISOString().slice(0, 10);
+    const isLocallyClaimed = localStorage.getItem(cacheKey) === localTodayKey;
+    if (isLocallyClaimed) {
+      autoCheckInCheckedUserRef.current = uidStr;
+      setWeeklyCheckInStatus({
+        todayKey: localTodayKey,
+        claimedToday: true,
+        streakDays: Math.max(1, Number(user?.weeklyCheckInStreak || 1)),
+        nextClaimDay: Math.max(1, Math.min(7, Number(user?.weeklyCheckInStreak || 1))),
+        totalDays: Math.max(0, Number(user?.weeklyCheckInTotalDays || 0)),
+      });
+      return;
+    }
+
     fetch(`/api/users/${uidStr}/weekly-checkin`, { cache: 'no-store', signal: controller.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -5326,13 +5428,12 @@ export default function App() {
           claimedToday,
           streakDays: Math.max(0, Number(data.streakDays || 0)),
           nextClaimDay: Math.max(1, Math.min(7, Number(data.nextClaimDay || 1))),
-          totalDays: Math.max(0, Number(data.totalDays || 0)),
+          totalDays: Math.max(0, Math.floor(Number(data.totalDays || 0))),
         };
         autoCheckInCheckedUserRef.current = uidStr;
         setWeeklyCheckInStatus(nextStatus);
 
         try {
-          const cacheKey = `weekly_checkin_claimed_${uidStr}`;
           if (claimedToday && todayKey) {
             localStorage.setItem(cacheKey, todayKey);
           } else if (!claimedToday && localStorage.getItem(cacheKey) === todayKey) {
@@ -6387,14 +6488,31 @@ export default function App() {
     if (file) {
       if (file.size > 8 * 1024 * 1024) {
         setAuthError('حجم الصورة كبير جداً، يرجى اختيار صورة أقل من ٨ ميجابايت');
+        e.target.value = '';
         return;
       }
       const reader = new FileReader();
       reader.onload = async () => {
         if (typeof reader.result === 'string') {
-          let compressed = await compressImage(reader.result, 512, 512, 0.88);
+          const rawUrl = reader.result;
+          const isAnim = isAnimatedImageDataUrl(rawUrl) || file.type === 'image/gif' || file.type === 'image/apng';
+          if (isAnim) {
+            const vipLvl = getEffectiveVipLevel(user);
+            if (!(vipLvl >= 6 && vipLvl <= 8)) {
+              setAuthError('الصورة المتحركة متاحة فقط لأعضاء VIP 6 و VIP 7 و VIP 8');
+              return;
+            }
+            if (file.size > 3 * 1024 * 1024) {
+              setAuthError('حجم الصورة المتحركة كبير جداً (الحد الأقصى 3 ميجابايت)');
+              return;
+            }
+            setProfileAvatar(rawUrl);
+            setAuthError('');
+            return;
+          }
+          let compressed = await compressImage(rawUrl, 512, 512, 0.88);
           if (compressed.length > 165000) {
-            compressed = await compressImage(reader.result, 420, 420, 0.82);
+            compressed = await compressImage(rawUrl, 420, 420, 0.82);
           }
           setProfileAvatar(compressed);
           setAuthError('');
@@ -6405,6 +6523,7 @@ export default function App() {
       };
       reader.readAsDataURL(file);
     }
+    e.target.value = '';
   };
 
   const handleCompleteProfile = (e: FormEvent) => {
@@ -6428,6 +6547,13 @@ export default function App() {
     }
 
     const finalAvatar = profileAvatar || (profileGender === 'ذكر' ? PRESET_AVATARS[0].url : PRESET_AVATARS[3].url);
+    if (isAnimatedImageDataUrl(finalAvatar)) {
+      const vipLvl = getEffectiveVipLevel(user);
+      if (!(vipLvl >= 6 && vipLvl <= 8)) {
+        setAuthError('الصورة المتحركة متاحة فقط لأعضاء VIP 6 و VIP 7 و VIP 8');
+        return;
+      }
+    }
 
     const updatedUser: User = {
       ...user,
@@ -6950,23 +7076,38 @@ export default function App() {
 
         // 1. Sync rooms list (wait for initial cloud hydration so an empty rebooting server never wipes Firestore rooms)
         if (data.rooms && Array.isArray(data.rooms)) {
-          if (cloudHydratedRef.current || data.rooms.length > 0) {
+          const nowMs = Date.now();
+          let mergedRooms: Room[] = data.rooms;
+          if (recentlyCreatedRoomsRef.current.size > 0) {
+            const incomingIds = new Set(data.rooms.map((r: Room) => String(r.id)));
+            recentlyCreatedRoomsRef.current.forEach((entry, idKey) => {
+              if (incomingIds.has(idKey) || nowMs - entry.createdAt > 15000) {
+                recentlyCreatedRoomsRef.current.delete(idKey);
+              } else {
+                mergedRooms = [...mergedRooms, entry.room];
+              }
+            });
+          }
+          if (cloudHydratedRef.current || mergedRooms.length > 0) {
             startTransition(() => {
               setRooms(prev => {
-                if (isSameRoomsList(prev, data.rooms)) return prev;
-                return data.rooms;
+                if (isSameRoomsList(prev, mergedRooms)) return prev;
+                return mergedRooms;
               });
             });
           }
           if (liveActiveRoom) {
-            const fresh = data.rooms.find((r: Room) => String(r.id) === String(liveActiveRoom.id));
+            const fresh = mergedRooms.find((r: Room) => String(r.id) === String(liveActiveRoom.id));
             if (fresh) {
+              const prevAdminsKey = (Array.isArray(liveActiveRoom.adminIds) ? liveActiveRoom.adminIds : []).map(String).sort().join(',');
+              const nextAdminsKey = (Array.isArray(fresh.adminIds) ? fresh.adminIds : []).map(String).sort().join(',');
               if (
                 fresh.background !== liveActiveRoom.background ||
                 fresh.name !== liveActiveRoom.name ||
                 fresh.image !== liveActiveRoom.image ||
                 fresh.description !== liveActiveRoom.description ||
-                fresh.maxSeats !== liveActiveRoom.maxSeats
+                fresh.maxSeats !== liveActiveRoom.maxSeats ||
+                prevAdminsKey !== nextAdminsKey
               ) {
                 setActiveRoom(prev => prev && String(prev.id) === String(fresh.id) ? { ...prev, ...fresh } : prev);
               }
@@ -8661,6 +8802,12 @@ export default function App() {
     if (!audio) return;
 
     if (!activeRoom || !roomMusicState || !roomMusicState.url) {
+      if (musicRetryTimerRef.current) {
+        clearTimeout(musicRetryTimerRef.current);
+        musicRetryTimerRef.current = null;
+      }
+      musicRetryCountRef.current = 0;
+      lastSyncedMusicSeekKeyRef.current = '';
       audio.pause();
       if (loadedRoomMusicUrlRef.current) {
         audio.removeAttribute('src');
@@ -8677,9 +8824,12 @@ export default function App() {
     const localBlobUrl = roomMusicState.trackId
       ? localRelayBlobUrlMapRef.current.get(roomMusicState.trackId)
       : undefined;
-    const resolvedUrl = localBlobUrl || resolveServerMediaUrl(roomMusicState.url);
+    const serverUrl = resolveServerMediaUrl(roomMusicState.url);
+    const resolvedUrl = localBlobUrl || serverUrl;
 
-    const syncTimestampAndPlay = () => {
+    const seekKey = `${roomMusicState.trackId || resolvedUrl}:${roomMusicState.isPlaying}:${roomMusicState.startedAt || 0}:${roomMusicState.pausedAtSec || 0}`;
+
+    const syncTimestampAndPlay = (forceSeekCheck = false) => {
       const serverNowApprox = Date.now() + serverClockOffsetRef.current;
       let targetSec = roomMusicState.isPlaying
         ? Math.max(
@@ -8700,14 +8850,19 @@ export default function App() {
         audio.seekable.length > 0 &&
         targetSec <= audio.seekable.end(audio.seekable.length - 1);
 
+      const seekChanged = lastSyncedMusicSeekKeyRef.current !== seekKey;
       if (
         canSeekSafely &&
-        Math.abs(curTime - targetSec) > 3.0 &&
+        (forceSeekCheck || seekChanged) &&
+        Math.abs(curTime - targetSec) > (forceSeekCheck ? 2.5 : 1.5) &&
         !(curTime < 1.2 && targetSec < 2.2)
       ) {
         try {
           audio.currentTime = targetSec;
+          lastSyncedMusicSeekKeyRef.current = seekKey;
         } catch {}
+      } else if (seekChanged && audio.readyState >= 1) {
+        lastSyncedMusicSeekKeyRef.current = seekKey;
       }
 
       const effectiveVol =
@@ -8722,6 +8877,7 @@ export default function App() {
           audio
             .play()
             .then(() => {
+              musicRetryCountRef.current = 0;
               setMusicAutoplayBlocked(false);
             })
             .catch((err: any) => {
@@ -8739,29 +8895,38 @@ export default function App() {
 
     const isNewSource = loadedRoomMusicUrlRef.current !== resolvedUrl;
     if (isNewSource) {
+      if (musicRetryTimerRef.current) {
+        clearTimeout(musicRetryTimerRef.current);
+        musicRetryTimerRef.current = null;
+      }
+      musicRetryCountRef.current = 0;
+      lastSyncedMusicSeekKeyRef.current = '';
       loadedRoomMusicUrlRef.current = resolvedUrl;
       audio.src = resolvedUrl;
       audio.load();
       const onReady = () => {
         audio.removeEventListener('loadedmetadata', onReady);
         audio.removeEventListener('canplay', onReady);
-        syncTimestampAndPlay();
+        syncTimestampAndPlay(true);
       };
       audio.addEventListener('loadedmetadata', onReady);
       audio.addEventListener('canplay', onReady);
-      syncTimestampAndPlay();
+      syncTimestampAndPlay(true);
       return () => {
         audio.removeEventListener('loadedmetadata', onReady);
         audio.removeEventListener('canplay', onReady);
       };
     }
 
-    syncTimestampAndPlay();
+    syncTimestampAndPlay(false);
   }, [
     activeRoom?.id,
     roomMusicState?.trackId,
     roomMusicState?.url,
     roomMusicState?.isPlaying,
+    roomMusicState?.startedAt,
+    roomMusicState?.pausedAtSec,
+    roomMusicState?.updatedAt,
   ]);
 
   useEffect(() => {
@@ -9343,22 +9508,9 @@ export default function App() {
     window.addEventListener("click", resumeAllAudio);
     window.addEventListener("touchstart", resumeAllAudio, { passive: true });
 
-    const handleSendBet = (e: Event) => {
-      const customEv = e as CustomEvent;
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify(customEv.detail));
-      }
-    };
-    window.addEventListener("fruit77-send-bet", handleSendBet);
-    window.addEventListener("bear-send-bet", handleSendBet);
-    window.addEventListener("fruit-grid-send-bet", handleSendBet);
-
     return () => {
       window.removeEventListener("click", resumeAllAudio);
       window.removeEventListener("touchstart", resumeAllAudio);
-      window.removeEventListener("fruit77-send-bet", handleSendBet);
-      window.removeEventListener("bear-send-bet", handleSendBet);
-      window.removeEventListener("fruit-grid-send-bet", handleSendBet);
     };
   }, []);
 
@@ -9799,6 +9951,10 @@ export default function App() {
 
           else if (data.type === "fruit-grid-bet") {
             window.dispatchEvent(new CustomEvent("fruit-grid-bet-received", { detail: data }));
+          }
+
+          else if (data.type === "rsg-crash-event") {
+            window.dispatchEvent(new CustomEvent("rsg-crash-event", { detail: data }));
           }
 
           else if (data.type === "fruit-grid-leaderboard-updated") {
@@ -12339,6 +12495,9 @@ export default function App() {
     else if (gameId === 'fruit77') setSelectedGame({ id: 'fruit77', name: 'عجلة Fruit77 🎰' });
     else if (gameId === 'fruit_grid') setSelectedGame({ id: 'fruit_grid', name: 'Fruit 🍓' });
     else if (gameId === 'fishing') setSelectedGame({ id: 'fishing', name: 'صيد السمك ⚓' });
+    else if (gameId === 'rsg_crash') setSelectedGame({ id: 'rsg_crash', name: 'Crash 🚀' });
+    else if (gameId === 'rsg_coinflip') setSelectedGame({ id: 'rsg_coinflip', name: 'Coinflip 🪙' });
+    else if (gameId === 'rsg_keno') setSelectedGame({ id: 'rsg_keno', name: 'Keno 🎱' });
   }, []);
   const handleHomeTabChange = useCallback((tab: 'popular' | 'myspace') => {
     setRoomFilter(tab === 'myspace' ? 'followed' : 'all');
@@ -12910,6 +13069,10 @@ export default function App() {
           setAuthError={setAuthError}
           onImageUpload={handleImageUpload}
           onSubmit={handleCompleteProfile}
+          canUseAnimatedAvatar={(() => {
+            const vl = getEffectiveVipLevel(user);
+            return vl >= 6 && vl <= 8;
+          })()}
           onCancel={() => {
             setIsLoggedIn(false);
             saveActiveTabSession(false, null);
@@ -13381,13 +13544,47 @@ export default function App() {
                               </div>
                             )}
 
-                            <span
-                              data-no-translate={currentSeat === seatNum || mockSeatUsers[seatNum] ? 'true' : undefined}
-                              className={`relative z-30 text-[10px] font-black text-center truncate max-w-[60px] mt-3.5 transition-all drop-shadow-md ${
-                              currentSeat === seatNum ? 'text-gold drop-shadow-glow' : mockSeatUsers[seatNum] ? 'text-white' : 'text-gray-200'
-                            }`}>
-                              {currentSeat === seatNum ? user.name : mockSeatUsers[seatNum] ? mockSeatUsers[seatNum].name : `مقعد ${seatNum}`}
-                            </span>
+                            {(() => {
+                              const isSeatOwner = Boolean(
+                                occupantHere && String(occupantHere.id) === String(activeRoom.ownerId)
+                              );
+                              const isSeatModerator = Boolean(
+                                occupantHere &&
+                                  !isSeatOwner &&
+                                  Array.isArray(activeRoom.adminIds) &&
+                                  activeRoom.adminIds.some((id) => String(id) === String(occupantHere.id))
+                              );
+                              return (
+                                <div className="relative inline-flex items-center justify-center mt-3.5">
+                                  {isSeatOwner && (
+                                    <span
+                                      title="صاحب الغرفة"
+                                      aria-label="صاحب الغرفة"
+                                      className="absolute -start-[16px] top-1/2 -translate-y-1/2 z-30 w-[13px] h-[13px] rounded-full bg-amber-400 text-[#3B1F00] border border-amber-100/90 shadow-[0_1px_4px_rgba(245,158,11,0.55)] flex items-center justify-center shrink-0 pointer-events-none"
+                                    >
+                                      <Crown size={7.5} strokeWidth={2.8} />
+                                    </span>
+                                  )}
+                                  {isSeatModerator && (
+                                    <span
+                                      title="مشرف الغرفة"
+                                      aria-label="مشرف الغرفة"
+                                      className="absolute -start-[16px] top-1/2 -translate-y-1/2 z-30 w-[13px] h-[13px] rounded-full bg-violet-500 text-white border border-violet-200/90 shadow-[0_1px_4px_rgba(139,92,246,0.55)] flex items-center justify-center shrink-0 pointer-events-none"
+                                    >
+                                      <Shield size={7.5} strokeWidth={2.7} />
+                                    </span>
+                                  )}
+                                  <span
+                                    data-no-translate={currentSeat === seatNum || mockSeatUsers[seatNum] ? 'true' : undefined}
+                                    className={`relative z-30 text-[10px] font-black text-center truncate max-w-[54px] transition-all drop-shadow-md ${
+                                      currentSeat === seatNum ? 'text-gold drop-shadow-glow' : mockSeatUsers[seatNum] ? 'text-white' : 'text-gray-200'
+                                    }`}
+                                  >
+                                    {currentSeat === seatNum ? user.name : mockSeatUsers[seatNum] ? mockSeatUsers[seatNum].name : `مقعد ${seatNum}`}
+                                  </span>
+                                </div>
+                              );
+                            })()}
                             <div className="h-[16px] flex items-center justify-center shrink-0">
                               {charmVal > 0 && (
                                 <span
@@ -14083,6 +14280,9 @@ export default function App() {
                         const isFruit77 = item.id === 'fruit77';
                         const isFruitGrid = item.id === 'fruit_grid';
                         const isFishing = item.id === 'fishing';
+                        const isRsgCrash = item.id === 'rsg_crash';
+                        const isRsgCoinflip = item.id === 'rsg_coinflip';
+                        const isRsgKeno = item.id === 'rsg_keno';
 
                         return (
                           <motion.button
@@ -14108,6 +14308,12 @@ export default function App() {
                                 ? 'border-cyan-400/50 shadow-[0_0_10px_rgba(6,182,212,0.2)]'
                                 : isFruit77
                                 ? 'border-purple-400/50 shadow-[0_0_10px_rgba(168,85,247,0.2)]'
+                                : isRsgCrash
+                                ? 'border-cyan-300/85 shadow-[0_0_14px_rgba(0,232,255,0.45)] bg-[#0b0a18]'
+                                : isRsgCoinflip
+                                ? 'border-amber-300/85 shadow-[0_0_14px_rgba(251,191,36,0.4)] bg-[#160f33]'
+                                : isRsgKeno
+                                ? 'border-fuchsia-400/85 shadow-[0_0_14px_rgba(232,121,249,0.45)] bg-[#140d2d]'
                                 : 'border-white/15 group-hover:border-gold/60'
                             }`}>
                               {item.image && brokenGameImages[item.id] !== item.image ? (
@@ -14140,7 +14346,15 @@ export default function App() {
                               <div className="absolute inset-0 bg-black/10 group-hover:bg-transparent transition-all" />
                             </div>
                             <span className={`text-[10px] font-bold text-center line-clamp-1 w-full truncate ${
-                              isSlotsSpin || isFruitGrid ? 'text-amber-300 font-black' : isBearFeast ? 'text-yellow-300 font-black' : 'text-gray-200 group-hover:text-gold'
+                              isSlotsSpin || isFruitGrid
+                                ? 'text-amber-300 font-black'
+                                : isBearFeast || isRsgCoinflip
+                                ? 'text-yellow-300 font-black'
+                                : isRsgCrash
+                                ? 'text-cyan-300 font-black'
+                                : isRsgKeno
+                                ? 'text-fuchsia-300 font-black'
+                                : 'text-gray-200 group-hover:text-gold'
                             }`}>
                               {item.name}
                             </span>
@@ -14826,6 +15040,8 @@ export default function App() {
                   entrance={!disableEntranceEffects ? activeRoomEntrance : null}
                   customEntrances={customEntrances}
                   zIndexClass="z-[57]"
+                  onPlaybackStarted={handleEntrancePlaybackStarted}
+                  onPlaybackFinished={handleEntrancePlaybackFinished}
                 />
               </Suspense>
             )}
@@ -15183,6 +15399,19 @@ export default function App() {
                 />
               </Suspense>
             </GameLaunchShell>
+          </LazyChunkErrorBoundary>
+        ) : (selectedGame.id === 'rsg_crash' || selectedGame.id === 'rsg_coinflip' || selectedGame.id === 'rsg_keno') ? (
+          <LazyChunkErrorBoundary onClose={handleCloseSelectedGame} title={selectedGame.name}>
+            <Suspense fallback={null}>
+              <RsgMiniGameModal
+                key={selectedGame.id}
+                gameId={selectedGame.id}
+                title={selectedGame.name}
+                currentUser={user}
+                onUpdateUser={handleUpdateUser}
+                onClose={handleCloseSelectedGame}
+              />
+            </Suspense>
           </LazyChunkErrorBoundary>
         ) : (
           <div className="fixed inset-0 z-[100] bg-[#0D0A18] bg-mesh flex items-center justify-center font-sans text-white border-none" dir={appDir}>
@@ -15869,8 +16098,10 @@ export default function App() {
                           <LevelBadgeChip level={candidate.level || 1} kind="wealth" size="xs" />
                         </div>
                         <div className="text-[9px] text-[#C4B5FD]/80 font-bold mt-0.5 truncate flex items-center gap-1">
-                          <CountryFlagBadge value={candidate.country || 'في الغرفة'} />
-                          <span>• مستمع متصل</span>
+                          {candidate.country && !candidate.country.includes('الوطن العربي') && (
+                            <CountryFlagBadge value={candidate.country} flagOnly />
+                          )}
+                          <span>{candidate.country && !candidate.country.includes('الوطن العربي') ? '• مستمع متصل' : 'مستمع متصل'}</span>
                         </div>
                       </div>
                       <div className="text-[10px] bg-gradient-to-l from-[#D97706] to-[#F59E0B] px-2.5 py-1 text-white font-black rounded-lg shrink-0 shadow-xs">
@@ -16306,22 +16537,20 @@ export default function App() {
                       setMiniProfileModOpen(false);
                       setProfileViewType('full');
                     }}
-                    className="inline-flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-90"
+                    className="block text-center cursor-pointer hover:opacity-90 max-w-[260px] mx-auto"
                   >
-                    {targetVipLevel > 0 && (
-                      <Gem size={13} className="text-sky-300 drop-shadow-[0_0_6px_rgba(56,189,248,0.65)] shrink-0" />
-                    )}
                     <h4
                       style={miniVipTier ? { color: miniVipTier.theme.nameTextColor } : undefined}
-                      className="text-[15px] font-black text-white leading-tight truncate max-w-[230px] drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] flex items-center justify-center gap-1.5"
+                      className="text-[15px] font-black text-white leading-tight truncate drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]"
                     >
-                      <span className="truncate">{resolvedProfileUser.name}</span>
-                      <StaffRoleBadge user={resolvedProfileUser} size="xs" showRoleFallback showAllOwned />
+                      {resolvedProfileUser.name}
                     </h4>
                   </button>
 
-                  {/* Metadata line: Role | Country | ID */}
+                  {/* Metadata line: StaffBadge | Role | Country | ID */}
                   <div className="mt-1.5 flex items-center justify-center flex-wrap gap-2 text-[11px] font-bold text-white/70">
+                    <StaffRoleBadge user={resolvedProfileUser} size="xs" showRoleFallback showAllOwned />
+                    {targetVipLevel > 0 && <Gem size={12} className="text-sky-300 inline shrink-0" />}
                     {isTargetRoomOwner ? (
                       <span className="inline-flex items-center gap-1 text-[#DDD6FE]">
                         <span className="w-4 h-4 rounded-[5px] bg-[#6D28D9] text-white inline-flex items-center justify-center">
@@ -16343,8 +16572,8 @@ export default function App() {
                     )}
 
                     {miniDisplayCountry && (
-                      <span className="truncate max-w-[140px] inline-flex items-center">
-                        <CountryFlagBadge value={miniDisplayCountry} />
+                      <span className="inline-flex items-center shrink-0">
+                        <CountryFlagBadge value={miniDisplayCountry} flagOnly />
                       </span>
                     )}
 
@@ -16905,10 +17134,13 @@ export default function App() {
                      ) : (
                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                          <IdBadgeChip id={activeDmUserId} size="xs" />
-                         <span className="text-[10px] font-bold text-[#6B5F86] leading-none inline-flex items-center gap-1">
-                           <span>•</span>
-                           <CountryFlagBadge value={privateChats[activeDmUserId].otherUser.country} />
-                         </span>
+                         {privateChats[activeDmUserId].otherUser.country &&
+                           !privateChats[activeDmUserId].otherUser.country.includes('الوطن العربي') && (
+                             <span className="text-[10px] font-bold text-[#6B5F86] leading-none inline-flex items-center gap-1">
+                               <span>•</span>
+                               <CountryFlagBadge value={privateChats[activeDmUserId].otherUser.country} flagOnly />
+                             </span>
+                           )}
                        </div>
                      )}
                    </div>
@@ -17759,6 +17991,10 @@ export default function App() {
             setAuthError={setAuthError}
             onImageUpload={handleImageUpload}
             onSubmit={handleCompleteProfile}
+            canUseAnimatedAvatar={(() => {
+              const vl = getEffectiveVipLevel(user);
+              return vl >= 6 && vl <= 8;
+            })()}
             onCancel={() => setIsEditingProfile(false)}
           />
         </Suspense>
@@ -18032,6 +18268,77 @@ export default function App() {
                     />
                   </div>
                 </section>
+
+                {/* 5. Room Moderators Management Card */}
+                {(() => {
+                  const modIds = Array.isArray(activeRoom.adminIds)
+                    ? Array.from(new Set(activeRoom.adminIds.map(Number).filter((n) => n > 0 && n !== Number(activeRoom.ownerId))))
+                    : [];
+                  const canRemoveMods = isActiveRoomOwner || hasStaffPermission(user, 'canManageRooms');
+                  return (
+                    <section className="bg-white rounded-3xl p-4 border border-[#E5E0F3] shadow-[0_2px_12px_rgba(27,19,51,0.04)] space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="w-6 h-6 rounded-full bg-violet-100 text-violet-600 flex items-center justify-center shrink-0">
+                            <Shield size={13} strokeWidth={2.5} />
+                          </span>
+                          <h3 className="text-xs font-black text-[#1B1333]">مشرفو الغرفة</h3>
+                        </div>
+                        <span className="text-[10px] font-black text-violet-600 bg-violet-50 border border-violet-200 px-2 py-0.5 rounded-full tabular-nums">
+                          {modIds.length} / 30
+                        </span>
+                      </div>
+
+                      {modIds.length === 0 ? (
+                        <p className="text-[11px] font-bold text-[#8E82AA] text-center py-3 bg-[#F7F6FB] rounded-2xl border border-[#E5E0F3]">
+                          لا يوجد مشرفون مضافون حالياً. يمكنك تعيين مشرف من ملف أي مستخدم داخل الغرفة.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-52 overflow-y-auto">
+                          {modIds.map((modId) => {
+                            const matchedReg = registeredUsers.find((entry) => Number(entry.user?.id) === modId)?.user;
+                            const matched =
+                              matchedReg ||
+                              roomParticipants.find((p) => Number(p.id) === modId) ||
+                              Object.values(mockSeatUsers).find((u) => u && Number(u.id) === modId);
+                            const modName = matched?.name || `مستخدم ${modId}`;
+                            const modAvatar = matched?.avatar || PRESET_AVATARS[0].url;
+                            return (
+                              <div
+                                key={modId}
+                                className="flex items-center justify-between gap-2.5 bg-[#F7F6FB] border border-[#E5E0F3] rounded-2xl px-3 py-2"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <img
+                                    src={modAvatar}
+                                    alt={modName}
+                                    referrerPolicy="no-referrer"
+                                    className="w-9 h-9 rounded-full object-cover border border-violet-300 shrink-0"
+                                  />
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-black text-[#1B1333] truncate">{modName}</p>
+                                    <p className="text-[10px] font-bold text-[#8E82AA] tabular-nums" dir="ltr">
+                                      ID: {modId}
+                                    </p>
+                                  </div>
+                                </div>
+                                {canRemoveMods && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleRoomModerator(modId)}
+                                    className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[11px] font-black transition-colors active:scale-95 shrink-0 cursor-pointer"
+                                  >
+                                    إزالة
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  );
+                })()}
               </div>
 
               {/* Sticky Bottom Save Bar */}
@@ -18657,6 +18964,52 @@ export default function App() {
             setRoomMusicDurationSec(el.duration);
           }
         }}
+        onPlaying={() => {
+          musicRetryCountRef.current = 0;
+          setMusicAutoplayBlocked(false);
+        }}
+        onError={(e) => {
+          const el = e.currentTarget;
+          if (!activeRoom || !roomMusicState?.url || !roomMusicState?.isPlaying) return;
+          const serverUrl = resolveServerMediaUrl(roomMusicState.url);
+          // If a local Blob URL was revoked or failed, fall back directly to server stream URL
+          if (el.src.startsWith('blob:') && serverUrl) {
+            if (roomMusicState.trackId) {
+              localRelayBlobUrlMapRef.current.delete(roomMusicState.trackId);
+            }
+            loadedRoomMusicUrlRef.current = serverUrl;
+            el.src = serverUrl;
+            el.load();
+            el.play().then(() => setMusicAutoplayBlocked(false)).catch(() => {});
+            return;
+          }
+          if (musicRetryCountRef.current < 3) {
+            musicRetryCountRef.current += 1;
+            const delayMs = 900 * musicRetryCountRef.current;
+            if (musicRetryTimerRef.current) clearTimeout(musicRetryTimerRef.current);
+            musicRetryTimerRef.current = setTimeout(() => {
+              const audio = roomMusicAudioRef.current;
+              if (!audio || !roomMusicState?.url || !roomMusicState?.isPlaying) return;
+              const retryUrl = resolveServerMediaUrl(roomMusicState.url);
+              if (!retryUrl) return;
+              loadedRoomMusicUrlRef.current = retryUrl;
+              audio.src = retryUrl;
+              audio.load();
+              audio.play().then(() => setMusicAutoplayBlocked(false)).catch(() => {});
+            }, delayMs);
+          }
+        }}
+        onStalled={() => {
+          if (!activeRoom || !roomMusicState?.isPlaying) return;
+          if (musicRetryTimerRef.current) clearTimeout(musicRetryTimerRef.current);
+          musicRetryTimerRef.current = setTimeout(() => {
+            const audio = roomMusicAudioRef.current;
+            if (!audio || !roomMusicState?.isPlaying) return;
+            if (audio.paused) {
+              audio.play().then(() => setMusicAutoplayBlocked(false)).catch(() => {});
+            }
+          }, 1500);
+        }}
         onEnded={() => {
           if (
             activeRoom &&
@@ -18767,7 +19120,8 @@ export default function App() {
                 try {
                   const res = await fetch(`/api/rooms/${activeRoom.id}/group-game`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({
                       action,
                       userId: user.id,
@@ -18832,7 +19186,8 @@ export default function App() {
                 const actionName = isEditingLudoLobby ? 'update_config' : 'create';
                 const res = await fetch(`/api/rooms/${activeRoom.id}/group-game`, {
                   method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
+                  credentials: 'include',
+                  headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
                   body: JSON.stringify({
                     action: actionName,
                     kind: 'ludo',

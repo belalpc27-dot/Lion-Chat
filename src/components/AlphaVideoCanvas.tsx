@@ -845,10 +845,57 @@ export const AlphaVideoCanvas: React.FC<AlphaVideoCanvasProps> = ({
       onFinishedRef.current?.();
     };
 
+    const recoverPlayback = () => {
+      if (
+        cancelled ||
+        !isInViewRef.current ||
+        isHolding ||
+        (holdEntered && !holdReleased) ||
+        finishedCalled ||
+        video.ended
+      ) {
+        return;
+      }
+      if (video.paused && video.readyState >= 2) {
+        void tryPlay();
+      }
+    };
+
+    const onWaitingOrStalled = () => {
+      if (cancelled) return;
+      window.setTimeout(recoverPlayback, 220);
+    };
+
+    const onUnexpectedPause = () => {
+      if (
+        cancelled ||
+        !isInViewRef.current ||
+        isHolding ||
+        (holdEntered && !holdReleased) ||
+        finishedCalled ||
+        video.ended
+      ) {
+        return;
+      }
+      window.setTimeout(recoverPlayback, 120);
+    };
+
+    // Guard against silent decoder pauses/stalls on mobile WebView during VIP entrances
+    const watchdogTimer = window.setInterval(() => {
+      if (cancelled) return;
+      recoverPlayback();
+      if (video.readyState >= 2 && !video.ended) {
+        drawFrameNow();
+      }
+    }, 450);
+
     video.addEventListener('loadedmetadata', onLoadedMetadata);
     video.addEventListener('loadeddata', onLoadedData);
     video.addEventListener('seeked', onSeeked);
     video.addEventListener('canplay', onCanPlay);
+    video.addEventListener('waiting', onWaitingOrStalled);
+    video.addEventListener('stalled', onWaitingOrStalled);
+    video.addEventListener('pause', onUnexpectedPause);
     video.addEventListener('ended', onEnded);
 
     const startWithUrl = (srcUrl: string) => {
@@ -876,6 +923,7 @@ export const AlphaVideoCanvas: React.FC<AlphaVideoCanvasProps> = ({
 
     return () => {
       cancelled = true;
+      window.clearInterval(watchdogTimer);
       resumeLoopRef.current = null;
       if (videoElRef.current === video) {
         videoElRef.current = null;
@@ -891,6 +939,9 @@ export const AlphaVideoCanvas: React.FC<AlphaVideoCanvasProps> = ({
       video.removeEventListener('loadeddata', onLoadedData);
       video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('canplay', onCanPlay);
+      video.removeEventListener('waiting', onWaitingOrStalled);
+      video.removeEventListener('stalled', onWaitingOrStalled);
+      video.removeEventListener('pause', onUnexpectedPause);
       video.removeEventListener('ended', onEnded);
       try {
         video.pause();

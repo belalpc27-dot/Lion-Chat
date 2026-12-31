@@ -81,15 +81,15 @@ interface FishEntity {
   angle: number;
   hitCount: number;
   flashTimer: number;
-  hitBoostTimer: number;
-  hitNudgeX?: number;
-  hitNudgeY?: number;
   createdAt: number;
   movementMode: 'straight' | 'wander' | 'tide' | 'boss' | 'orbit';
   tidePhase: number;
   swimPhase: number;
   turnBend: number;
   hpRatio: number;
+  state: 'alive' | 'caught';
+  pendingHits: number;
+  pendingHitSince?: number;
   spineTrail?: SpineNode[];
   cachedDragonSpine?: DragonSpineSample[];
   orbitCenterX?: number;
@@ -109,7 +109,6 @@ interface BulletEntity {
   speed: number;
   power: number;
   bounces: number;
-  targetFishId?: string;
   glowHex: string;
   trail: { x: number; y: number }[];
 }
@@ -286,9 +285,10 @@ const FishGuidePreviewCanvas: React.FC<{ type: FishSpeciesKey; isBoss: boolean }
 FishGuidePreviewCanvas.displayName = 'FishGuidePreviewCanvas';
 
 let _idCounter = 0;
+const _sessionNonce = Math.random().toString(36).slice(2, 7);
 function nextEntityId(prefix: string): string {
   _idCounter += 1;
-  return `${prefix}_${_idCounter}_${Math.random().toString(36).slice(2, 6)}`;
+  return `${prefix}_${_sessionNonce}_${Date.now().toString(36)}_${_idCounter}`;
 }
 
 function lerpAngle(current: number, target: number, t: number): number {
@@ -298,13 +298,30 @@ function lerpAngle(current: number, target: number, t: number): number {
   return current + diff * t;
 }
 
-function pointToSegmentDist(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
+
+function closestPointOnSegment(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number
+): { x: number; y: number; dist: number } {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const lenSq = dx * dx + dy * dy;
-  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+  if (lenSq === 0) return { x: x1, y: y1, dist: Math.hypot(px - x1, py - y1) };
   const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  const cx = x1 + t * dx;
+  const cy = y1 + t * dy;
+  return { x: cx, y: cy, dist: Math.hypot(px - cx, py - cy) };
+}
+
+function computeClampedAimAngle(ox: number, oy: number, tx: number, ty: number): number {
+  const dx = tx - ox;
+  const rawDy = ty - oy;
+  const clampedDy = rawDy > -10 ? -10 : rawDy;
+  return Math.max(-Math.PI + 0.14, Math.min(-0.14, Math.atan2(clampedDy, dx)));
 }
 
 function pulseHaptic(ms = 12) {
@@ -391,11 +408,13 @@ function FishingGameInner({
   // Unified Wallet Persistence
   const lastSyncedGoldRef = useRef<number>(getUnifiedBalance(currentUser));
   const lastProcessedParentCoinsRef = useRef<number>(getUnifiedBalance(currentUser));
-  const syncedGoldsQueueRef = useRef<number[]>([]);
   const goldUiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const serverWalletVersionRef = useRef<number>(0);
   const lastServerCoinsRef = useRef<number>(getUnifiedBalance(currentUser));
+  const lastAuthoritativeSyncAtRef = useRef<number>(0);
   const pendingFireCostRef = useRef<number>(0);
+  const isStepActiveRef = useRef<boolean>(false);
+  const hasQueuedWorkRef = useRef<boolean>(false);
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
   const onUpdateUserRef = useRef(onUpdateUser);
@@ -434,6 +453,7 @@ function FishingGameInner({
       if (nextVersion < serverWalletVersionRef.current) return;
       serverWalletVersionRef.current = nextVersion;
     }
+    lastAuthoritativeSyncAtRef.current = Date.now();
     lastServerCoinsRef.current = safeServer;
     const effectiveDisplay = Math.max(0, safeServer - Math.max(0, pendingFireCostRef.current));
     playerGoldRef.current = effectiveDisplay;
@@ -441,7 +461,6 @@ function FishingGameInner({
     const u = currentUserRef.current;
     if (u && onUpdateUserRef.current && lastSyncedGoldRef.current !== effectiveDisplay) {
       lastSyncedGoldRef.current = effectiveDisplay;
-      syncedGoldsQueueRef.current.push(effectiveDisplay);
       onUpdateUserRef.current(syncUnifiedBalance(u, effectiveDisplay));
     }
   };
@@ -470,19 +489,23 @@ function FishingGameInner({
 
   const gameParentCoins = getUnifiedBalance(currentUser);
   useEffect(() => {
-    if (gameParentCoins !== lastProcessedParentCoinsRef.current) {
-      lastProcessedParentCoinsRef.current = gameParentCoins;
-      const idx = syncedGoldsQueueRef.current.indexOf(gameParentCoins);
-      if (idx !== -1) {
-        syncedGoldsQueueRef.current = syncedGoldsQueueRef.current.slice(idx + 1);
-      } else {
-        lastServerCoinsRef.current = gameParentCoins;
-        playerGoldRef.current = Math.max(0, gameParentCoins - Math.max(0, pendingFireCostRef.current));
-        setPlayerGold(playerGoldRef.current);
-        lastSyncedGoldRef.current = playerGoldRef.current;
-        syncedGoldsQueueRef.current = [];
-      }
+    if (gameParentCoins === lastProcessedParentCoinsRef.current) return;
+    lastProcessedParentCoinsRef.current = gameParentCoins;
+    // Ignore echoed parent updates that match what this game just pushed upward
+    if (gameParentCoins === lastSyncedGoldRef.current) return;
+    // Ignore stale parent WS/polling snapshots while shots/hits are queued, in-flight, or right after an authoritative fishing response
+    if (
+      pendingFireCostRef.current > 0 ||
+      isStepActiveRef.current ||
+      hasQueuedWorkRef.current ||
+      Date.now() - lastAuthoritativeSyncAtRef.current < 2000
+    ) {
+      return;
     }
+    lastServerCoinsRef.current = gameParentCoins;
+    playerGoldRef.current = gameParentCoins;
+    setPlayerGold(gameParentCoins);
+    lastSyncedGoldRef.current = gameParentCoins;
   }, [gameParentCoins]);
 
   const engineActionsRef = useRef<{
@@ -701,13 +724,14 @@ function FishingGameInner({
         angle: initAngle,
         hitCount: 0,
         flashTimer: 0,
-        hitBoostTimer: 0,
         createdAt: Date.now(),
         movementMode: mode,
         tidePhase: opts?.tidePhase ?? Math.random() * Math.PI * 2,
         swimPhase: Math.random() * Math.PI * 2,
         turnBend: 0,
         hpRatio: 1,
+        state: 'alive',
+        pendingHits: 0,
         spineTrail: initialTrail,
         orbitCenterX: opts?.orbitCenterX,
         orbitCenterY: opts?.orbitCenterY,
@@ -845,33 +869,120 @@ function FishingGameInner({
       }
     };
 
-    const fishHitsSegment = (f: FishEntity, x1: number, y1: number, x2: number, y2: number, pad: number): boolean => {
-      if (f.type === 'GOLDEN_DRAGON_BOSS') {
-        const pts = getDragonSpineWorldPoints(f.x, f.y, f.angle, f.baseScale, f.spineTrail, f.cachedDragonSpine);
-        for (const pt of pts) {
-          if (pointToSegmentDist(pt.x, pt.y, x1, y1, x2, y2) <= pt.r + pad) return true;
-        }
-        return false;
-      }
-      return pointToSegmentDist(f.x, f.y, x1, y1, x2, y2) <= f.hitRadius + pad;
+    const getFishVisualPos = (f: FishEntity, tSec: number): { x: number; y: number } => {
+      const bobAmp =
+        f.type === 'GOLDEN_DRAGON_BOSS'
+          ? 0
+          : f.type === 'BOMB_CRAB'
+            ? 0.9
+            : f.type === 'PUFFER_FISH'
+              ? 3.6
+              : f.isBoss
+                ? 3.4
+                : f.type === 'MANTA_RAY'
+                  ? 2.8
+                  : 2.1;
+      const bobFreq = f.type === 'PUFFER_FISH' ? 1.5 : 1.75;
+      return {
+        x: f.x,
+        y: f.y + Math.sin(tSec * bobFreq + f.tidePhase) * bobAmp,
+      };
     };
 
-    const fishHitsCircle = (f: FishEntity, cx: number, cy: number, pad: number): boolean => {
+    const getFishHitCircles = (
+      f: FishEntity,
+      visX: number,
+      visY: number
+    ): Array<{ x: number; y: number; r: number }> => {
       if (f.type === 'GOLDEN_DRAGON_BOSS') {
-        const pts = getDragonSpineWorldPoints(f.x, f.y, f.angle, f.baseScale, f.spineTrail, f.cachedDragonSpine);
-        for (const pt of pts) {
-          if (Math.hypot(cx - pt.x, cy - pt.y) <= pt.r + pad) return true;
-        }
-        return false;
+        return getDragonSpineWorldPoints(visX, visY, f.angle, f.baseScale, f.spineTrail, f.cachedDragonSpine);
       }
-      return Math.hypot(cx - f.x, cy - f.y) <= f.hitRadius + pad;
+      if (f.type === 'PURPLE_SHARK') {
+        const s = f.baseScale;
+        const cosA = Math.cos(f.angle);
+        const sinA = Math.sin(f.angle);
+        return [
+          { x: visX - cosA * 30 * s, y: visY - sinA * 30 * s, r: 24 * s },
+          { x: visX, y: visY, r: 30 * s },
+          { x: visX + cosA * 28 * s, y: visY + sinA * 28 * s, r: 27 * s },
+        ];
+      }
+      if (f.type === 'PIRATE_MONKEY_BOSS') {
+        const s = f.baseScale;
+        return [
+          { x: visX - 32 * s, y: visY, r: 30 * s },
+          { x: visX, y: visY, r: 36 * s },
+          { x: visX + 32 * s, y: visY, r: 30 * s },
+        ];
+      }
+      if (f.type === 'ZEBRA_FISH' || f.type === 'EMERALD_FISH') {
+        const cosA = Math.cos(f.angle);
+        const sinA = Math.sin(f.angle);
+        const offset = 9 * f.baseScale;
+        const r = f.hitRadius * 0.84;
+        return [
+          { x: visX - cosA * offset, y: visY - sinA * offset, r },
+          { x: visX + cosA * offset, y: visY + sinA * offset, r },
+        ];
+      }
+      return [{ x: visX, y: visY, r: f.hitRadius }];
+    };
+
+    const fishHitsSegment = (
+      f: FishEntity,
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+      pad: number,
+      tSec = elapsedTotal
+    ): { hit: boolean; hitX: number; hitY: number } => {
+      if (f.state !== 'alive') return { hit: false, hitX: x2, hitY: y2 };
+      const vis = getFishVisualPos(f, tSec);
+      const circles = getFishHitCircles(f, vis.x, vis.y);
+      let bestDist = Infinity;
+      let bestX = x2;
+      let bestY = y2;
+      let hit = false;
+      for (const c of circles) {
+        const res = closestPointOnSegment(c.x, c.y, x1, y1, x2, y2);
+        if (res.dist <= c.r + pad && res.dist < bestDist) {
+          hit = true;
+          bestDist = res.dist;
+          bestX = res.x;
+          bestY = res.y;
+        }
+      }
+      return { hit, hitX: bestX, hitY: bestY };
+    };
+
+    const fishHitsCircle = (f: FishEntity, cx: number, cy: number, pad: number, tSec = elapsedTotal): boolean => {
+      if (f.state !== 'alive') return false;
+      const vis = getFishVisualPos(f, tSec);
+      const circles = getFishHitCircles(f, vis.x, vis.y);
+      for (const c of circles) {
+        if (Math.hypot(cx - c.x, cy - c.y) <= c.r + pad) return true;
+      }
+      return false;
+    };
+
+    const isFishHittableInArena = (f: FishEntity, tSec = elapsedTotal): boolean => {
+      if (f.state !== 'alive') return false;
+      const vis = getFishVisualPos(f, tSec);
+      const edgeAllowance = f.isBoss ? 72 : f.hitRadius * 0.45;
+      return (
+        vis.x >= -edgeAllowance &&
+        vis.x <= viewW + edgeAllowance &&
+        vis.y >= 10 &&
+        vis.y <= viewH - 28
+      );
     };
 
     let bossToggle = 0;
     const spawnBossEncounter = () => {
       bossToggle = (bossToggle + 1) % 2;
       const bossKey: FishSpeciesKey = bossToggle === 0 ? 'PIRATE_MONKEY_BOSS' : 'GOLDEN_DRAGON_BOSS';
-      if (fishes.some((f) => f.type === bossKey)) return;
+      if (fishes.some((f) => f.type === bossKey && f.state === 'alive')) return;
       const fromLeft = Math.random() < 0.5;
       const entryX = fromLeft ? -115 : viewW + 115;
       const entryY = viewH * (0.34 + Math.random() * 0.24);
@@ -1002,6 +1113,10 @@ function FishingGameInner({
       power: number;
       count: number;
     }
+    interface PendingChainTarget {
+      fishId: string;
+      fishType: FishSpeciesKey;
+    }
     interface PendingHitItem {
       clientId: string;
       fish: FishEntity;
@@ -1009,15 +1124,43 @@ function FishingGameInner({
       isHookHit: boolean;
       isLaserHit: boolean;
       chainCount: number;
+      chainTargets: PendingChainTarget[];
     }
 
     const queuedFires: PendingFireItem[] = [];
     const queuedHits: PendingHitItem[] = [];
+    const processedCaptureIds = new Set<string>();
+    const caughtFishIds = new Set<string>();
     let pendingBarrelTargets: PendingHitItem[] | null = null;
     let stepFlushTimer: ReturnType<typeof setTimeout> | null = null;
     let stepInFlight = false;
+    let barrelRequestPending = false;
     let needsFollowupStep = false;
     let hookRefundPendingPower: number | null = null;
+    let elapsedTotal = 0;
+
+    const markFishCaughtLocally = (fishId: string) => {
+      if (!fishId) return;
+      caughtFishIds.add(fishId);
+      if (caughtFishIds.size > 800) {
+        const oldest = caughtFishIds.values().next().value;
+        if (oldest) caughtFishIds.delete(oldest);
+      }
+      // Drop any unsent duplicate hits queued for this already-caught fish
+      for (let q = queuedHits.length - 1; q >= 0; q--) {
+        if (queuedHits[q].fish.id === fishId) {
+          queuedHits.splice(q, 1);
+        }
+      }
+      if (selectedTargetIdRef.current === fishId) {
+        selectedTargetIdRef.current = null;
+      }
+    };
+
+    const syncQueuedWorkFlag = () => {
+      hasQueuedWorkRef.current =
+        queuedFires.length > 0 || queuedHits.length > 0 || pendingBarrelTargets !== null;
+    };
 
     let lastFireErrorToastAt = 0;
     const notifyFishingError = (msg: string) => {
@@ -1043,11 +1186,13 @@ function FishingGameInner({
     };
 
     const handleServerCapturedEffects = (
+      effectX: number,
+      effectY: number,
       fishSnapshot: FishEntity,
       bulletPower: number,
       awardedMult: number,
       payout: number,
-      chainResults?: Array<{ fishType: string; payout: number; awardedMult: number }>
+      chainResults?: Array<{ fishId?: string; fishType: string; payout: number; awardedMult: number }>
     ) => {
       if (!isMountedRef.current || isClosedRef.current) return;
       const tier = getCannonTier(bulletPower);
@@ -1071,8 +1216,8 @@ function FishingGameInner({
 
       if (nets.length >= 10) nets.shift();
       nets.push({
-        x: fishSnapshot.x,
-        y: fishSnapshot.y,
+        x: effectX,
+        y: effectY,
         colorHex: tier.netHex,
         age: 0,
         duration: fishSnapshot.isBoss ? 0.5 : 0.34,
@@ -1086,15 +1231,15 @@ function FishingGameInner({
           fishSnapshot.type === 'BOMB_CRAB' ? '#38BDF8' : fishSnapshot.type === 'PURPLE_SHARK' ? '#C084FC' : '#FDE047';
         const blastSecondary =
           fishSnapshot.type === 'BOMB_CRAB' ? '#FDE047' : fishSnapshot.type === 'PURPLE_SHARK' ? '#FDE047' : '#F97316';
-        spawnExplosion(fishSnapshot.x, fishSnapshot.y, blastPrimary, blastSecondary, fishSnapshot.isBoss ? 112 : awardedMult >= 40 ? 86 : 62, isMega);
+        spawnExplosion(effectX, effectY, blastPrimary, blastSecondary, fishSnapshot.isBoss ? 112 : awardedMult >= 40 ? 86 : 62, isMega);
       } else {
-        spawnSparks(fishSnapshot.x, fishSnapshot.y, '#FDE047', 8);
+        spawnSparks(effectX, effectY, '#FDE047', 10);
       }
 
-      spawnCoinsBurst(fishSnapshot.x, fishSnapshot.y, fishSnapshot.isBoss ? 20 : awardedMult >= 40 ? 14 : Math.min(10, Math.max(4, awardedMult)));
+      spawnCoinsBurst(effectX, effectY, fishSnapshot.isBoss ? 20 : awardedMult >= 40 ? 14 : Math.min(10, Math.max(4, awardedMult)));
       pushPopup(
-        fishSnapshot.x,
-        fishSnapshot.y - 22,
+        effectX,
+        effectY - 22,
         fishSnapshot.isBoss || awardedMult >= 40 ? `×${awardedMult}  +${payout.toLocaleString()}` : `+${payout.toLocaleString()}`,
         fishSnapshot.isBoss ? '#FDE047' : fishSnapshot.type === 'BOMB_CRAB' ? '#67E8F9' : '#FEF08A',
         fishSnapshot.isBoss || awardedMult >= 15
@@ -1102,13 +1247,19 @@ function FishingGameInner({
 
       if (Array.isArray(chainResults) && chainResults.length > 0) {
         playFishingSound('lightning', soundEnabledRef.current);
-        let prevX = fishSnapshot.x;
-        let prevY = fishSnapshot.y;
+        let prevX = effectX;
+        let prevY = effectY;
         for (const cr of chainResults) {
-          const targetIdx = fishes.findIndex((fx) => fx.type === cr.fishType);
+          if (cr.fishId && caughtFishIds.has(cr.fishId)) continue;
+          const targetIdx = cr.fishId
+            ? fishes.findIndex((fx) => fx.id === cr.fishId && fx.state === 'alive')
+            : fishes.findIndex((fx) => fx.type === cr.fishType && fx.state === 'alive' && !caughtFishIds.has(fx.id));
           const target = targetIdx !== -1 ? fishes[targetIdx] : null;
-          const tx = target ? target.x : prevX + (Math.random() - 0.5) * 90;
-          const ty = target ? target.y : prevY + (Math.random() - 0.5) * 90;
+          if (cr.fishId) markFishCaughtLocally(cr.fishId);
+          else if (target) markFishCaughtLocally(target.id);
+          const targetPos = target ? getFishVisualPos(target, elapsedTotal) : null;
+          const tx = targetPos ? targetPos.x : Math.max(24, Math.min(viewW - 24, prevX + (Math.random() - 0.5) * 90));
+          const ty = targetPos ? targetPos.y : Math.max(48, Math.min(viewH - 64, prevY + (Math.random() - 0.5) * 90));
           const pts: { x: number; y: number }[] = [];
           for (let s = 0; s <= 6; s++) {
             const t = s / 6;
@@ -1119,7 +1270,10 @@ function FishingGameInner({
           nets.push({ x: tx, y: ty, colorHex: '#4ADE80', age: 0, duration: 0.34, startR: 16, endR: 52 });
           spawnCoinsBurst(tx, ty, 4);
           pushPopup(tx, ty - 16, `⚡ +${cr.payout.toLocaleString()}`, '#FEF08A');
-          if (targetIdx !== -1) removeFish(targetIdx);
+          if (targetIdx !== -1) {
+            fishes[targetIdx].state = 'caught';
+            removeFish(targetIdx);
+          }
           prevX = tx;
           prevY = ty;
         }
@@ -1154,7 +1308,6 @@ function FishingGameInner({
         stepFlushTimer = null;
       }
       if (barrelTargets && barrelTargets.length > 0) {
-        // Queue barrel bonus so it is NEVER silently dropped if a shot step is currently in flight
         pendingBarrelTargets = barrelTargets.slice(0, 12);
       }
       if (stepInFlight) {
@@ -1165,12 +1318,15 @@ function FishingGameInner({
       const activeBarrelBatch = pendingBarrelTargets;
       if (activeBarrelBatch) pendingBarrelTargets = null;
       const isBarrelBonus = Boolean(activeBarrelBatch && activeBarrelBatch.length > 0);
-      const fireBatch = isBarrelBonus ? [] : queuedFires.splice(0, 8);
-      const hitBatch = isBarrelBonus ? activeBarrelBatch! : queuedHits.splice(0, 20);
+      const fireBatch = isBarrelBonus ? [] : queuedFires.splice(0, 12);
+      const rawHitBatch = isBarrelBonus ? activeBarrelBatch! : queuedHits.splice(0, 20);
+      const hitBatch = rawHitBatch.filter((h) => !caughtFishIds.has(h.fish.id));
+      syncQueuedWorkFlag();
       const pendingRefund = !isBarrelBonus && hookRefundPendingPower !== null ? hookRefundPendingPower : null;
       if (pendingRefund !== null) hookRefundPendingPower = null;
 
       if (fireBatch.length === 0 && hitBatch.length === 0) {
+        if (isBarrelBonus) barrelRequestPending = false;
         if (pendingRefund !== null) {
           void runPendingHookRefund(pendingRefund);
         }
@@ -1182,22 +1338,30 @@ function FishingGameInner({
         0
       );
       const hitById = new Map(hitBatch.map((h) => [h.clientId, h]));
+      const stepId = nextEntityId('step');
 
       stepInFlight = true;
+      isStepActiveRef.current = true;
       try {
         const res = await fetch('/api/games/fishing/step', {
           method: 'POST',
           credentials: 'include',
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+          headers: getAuthHeaders({
+            'Content-Type': 'application/json',
+            'X-Idempotency-Key': stepId,
+          }),
           body: JSON.stringify({
+            stepId,
             fireBatches: fireBatch,
             hits: hitBatch.map((h) => ({
               clientId: h.clientId,
+              fishId: h.fish.id,
               fishType: h.fish.type,
               power: h.power,
               isHookHit: h.isHookHit,
               isLaserHit: h.isLaserHit,
               chainCount: h.chainCount,
+              chainTargets: h.chainTargets,
             })),
             isBarrelBonus,
           }),
@@ -1205,14 +1369,23 @@ function FishingGameInner({
         const data = await res.json().catch(() => null);
         pendingFireCostRef.current = Math.max(0, pendingFireCostRef.current - batchDebit);
 
+        // Decrement pending hit counters on all fish in this batch once server responds
+        for (const h of hitBatch) {
+          const liveF = fishes.find((fx) => fx.id === h.fish.id);
+          if (liveF) {
+            liveF.pendingHits = Math.max(0, liveF.pendingHits - 1);
+            if (liveF.pendingHits === 0) liveF.pendingHitSince = undefined;
+          }
+        }
+
         if (!isMountedRef.current || isClosedRef.current) return;
 
         if (!res.ok) {
+          if (isBarrelBonus) barrelRequestPending = false;
           if (batchDebit > 0) {
             playerGoldRef.current = Math.max(0, lastServerCoinsRef.current - pendingFireCostRef.current);
             statsGoldSpentRef.current = Math.max(0, statsGoldSpentRef.current - batchDebit);
             schedulePlayerGoldUiSync(true);
-            // If hook fire itself was rejected, cancel active hook cleanly
             if (fireBatch.some((f) => f.mode === 'hook')) {
               activeHook = null;
               hookCooldownUntilRef.current = 0;
@@ -1234,28 +1407,99 @@ function FishingGameInner({
             applyAuthoritativeGold(data.balance, typeof data.walletVersion === 'number' ? data.walletVersion : undefined);
           }
           syncBarrelProgressFromServer(data.barrelProgressPct);
-          if (isBarrelBonus && data.barrelTriggered === false) {
-            notifyFishingError('البرميل لم يكتمل بعد على الخادم');
+          if (isBarrelBonus) {
+            barrelRequestPending = false;
+            if (data.barrelTriggered) {
+              jarChargeRef.current = 0;
+              setJarCharge(0);
+              freezeUntilRef.current = Date.now() + 3600;
+              cameraShakeRef.current = Math.max(cameraShakeRef.current, 10);
+              pulseHaptic(24);
+              playFishingSound('big_win', soundEnabledRef.current);
+              const cx = viewW * 0.5;
+              const cy = viewH * 0.45;
+              spawnExplosion(cx, cy, '#FDE047', '#F97316', Math.max(viewW, viewH) * 0.4, true);
+              pushPopup(cx, cy, '⚡ انفجار البرميل المتفجر!', '#FDE047', true);
+            } else {
+              notifyFishingError('البرميل لم يكتمل بعد على الخادم');
+            }
           }
           const resultsArr = Array.isArray(data.results) ? data.results : [];
           for (const item of resultsArr) {
             if (!item?.captured) continue;
-            const matched = item.clientId ? hitById.get(item.clientId) : undefined;
+            const cid = item.clientId ? String(item.clientId) : '';
+            const matched = cid ? hitById.get(cid) : undefined;
+            const fishId = item.fishId ? String(item.fishId) : matched?.fish.id || '';
+            if (cid && processedCaptureIds.has(cid)) continue;
+            if (fishId && caughtFishIds.has(fishId)) continue;
+            if (cid) {
+              processedCaptureIds.add(cid);
+              if (processedCaptureIds.size > 400) {
+                const oldest = processedCaptureIds.values().next().value;
+                if (oldest) processedCaptureIds.delete(oldest);
+              }
+            }
             if (!matched) continue;
+            if (fishId) markFishCaughtLocally(fishId);
+
             const liveIdx = fishes.findIndex((fx) => fx.id === matched.fish.id);
-            const liveSnapshot: FishEntity = liveIdx !== -1 ? { ...fishes[liveIdx] } : matched.fish;
-            if (liveIdx !== -1) removeFish(liveIdx);
-            handleServerCapturedEffects(
-              liveSnapshot,
-              matched.power,
-              Number(item.awardedMult) || 1,
-              Number(item.payout) || 0,
-              item.chainResults
-            );
+            const liveEntity = liveIdx !== -1 ? fishes[liveIdx] : null;
+            const liveSnapshot: FishEntity = liveEntity ? { ...liveEntity } : matched.fish;
+            const rawPos = liveEntity
+              ? getFishVisualPos(liveEntity, elapsedTotal)
+              : { x: matched.fish.x, y: matched.fish.y };
+            const isInVisibleArena =
+              liveIdx !== -1 &&
+              rawPos.x >= -36 &&
+              rawPos.x <= viewW + 36 &&
+              rawPos.y >= 10 &&
+              rawPos.y <= viewH - 20;
+
+            if (liveIdx !== -1) {
+              fishes[liveIdx].state = 'caught';
+              removeFish(liveIdx);
+            }
+            if (isInVisibleArena) {
+              const clampedX = Math.max(20, Math.min(viewW - 20, rawPos.x));
+              const clampedY = Math.max(44, Math.min(viewH - 44, rawPos.y));
+              handleServerCapturedEffects(
+                clampedX,
+                clampedY,
+                liveSnapshot,
+                matched.power,
+                Number(item.awardedMult) || 1,
+                Number(item.payout) || 0,
+                item.chainResults
+              );
+            } else {
+              // If extreme network lag caused the fish to swim off-screen first, credit silently without empty-water explosions
+              statsGoldEarnedRef.current += Number(item.payout) || 0;
+              playFishingSound('coin_reward', soundEnabledRef.current);
+              if (Array.isArray(item.chainResults)) {
+                for (const cr of item.chainResults) {
+                  if (cr.fishId) markFishCaughtLocally(cr.fishId);
+                  const cIdx = cr.fishId
+                    ? fishes.findIndex((fx) => fx.id === cr.fishId && fx.state === 'alive')
+                    : -1;
+                  if (cIdx !== -1) {
+                    fishes[cIdx].state = 'caught';
+                    removeFish(cIdx);
+                  }
+                }
+              }
+            }
           }
         }
       } catch {
         pendingFireCostRef.current = Math.max(0, pendingFireCostRef.current - batchDebit);
+        for (const h of hitBatch) {
+          const liveF = fishes.find((fx) => fx.id === h.fish.id);
+          if (liveF) {
+            liveF.pendingHits = Math.max(0, liveF.pendingHits - 1);
+            if (liveF.pendingHits === 0) liveF.pendingHitSince = undefined;
+          }
+        }
+        if (isBarrelBonus) barrelRequestPending = false;
         if (isMountedRef.current && !isClosedRef.current) {
           if (batchDebit > 0) {
             playerGoldRef.current = Math.max(0, lastServerCoinsRef.current - pendingFireCostRef.current);
@@ -1270,7 +1514,8 @@ function FishingGameInner({
         }
       } finally {
         stepInFlight = false;
-        // Run hook refund asynchronously without blocking bullet hits
+        isStepActiveRef.current = false;
+        syncQueuedWorkFlag();
         if (pendingRefund !== null && isMountedRef.current && !isClosedRef.current) {
           void runPendingHookRefund(pendingRefund);
         }
@@ -1283,8 +1528,9 @@ function FishingGameInner({
         ) {
           needsFollowupStep = false;
           if (isMountedRef.current && !isClosedRef.current) {
-            // Immediately flush queued hits or barrel bonus with zero artificial debounce
-            const flushNow = Boolean(pendingBarrelTargets !== null || queuedHits.length > 0);
+            const flushNow = Boolean(
+              pendingBarrelTargets !== null || queuedHits.length > 0 || queuedFires.reduce((s, f) => s + f.count, 0) >= 4
+            );
             scheduleStepFlush(flushNow);
           }
         }
@@ -1292,16 +1538,18 @@ function FishingGameInner({
     };
 
     const scheduleStepFlush = (immediate = false) => {
-      if (immediate) {
+      syncQueuedWorkFlag();
+      const totalQueuedBullets = queuedFires.reduce((s, f) => s + f.count, 0);
+      if (immediate || totalQueuedBullets >= 4) {
         void flushFishingStep();
         return;
       }
       if (stepFlushTimer || stepInFlight) return;
-      // Short micro-batch for fire-only packets so bullet hits coalesce cleanly without adding lag
+      // Short batching (35ms) keeps fire-only packets crisp so hits never wait noticeably behind fire steps
       stepFlushTimer = setTimeout(() => {
         stepFlushTimer = null;
         void flushFishingStep();
-      }, 28);
+      }, 35);
     };
 
     const flushFireOnlyKeepalive = () => {
@@ -1311,15 +1559,28 @@ function FishingGameInner({
       }
       if (queuedFires.length === 0) return;
       const fireBatch = queuedFires.splice(0, 8);
+      const stepId = nextEntityId('ka');
       try {
         fetch('/api/games/fishing/step', {
           method: 'POST',
           credentials: 'include',
           keepalive: true,
-          headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ fireBatches: fireBatch, hits: [] }),
+          headers: getAuthHeaders({
+            'Content-Type': 'application/json',
+            'X-Idempotency-Key': stepId,
+          }),
+          body: JSON.stringify({ stepId, fireBatches: fireBatch, hits: [] }),
         }).catch(() => {});
       } catch {}
+    };
+
+    const pickChainTargetsForBombCrab = (crab: FishEntity): PendingChainTarget[] => {
+      const candidates = fishes
+        .filter((x) => x.id !== crab.id && x.state === 'alive' && !caughtFishIds.has(x.id) && !x.isBoss && !x.isSpecial && isFishHittableInArena(x, elapsedTotal))
+        .map((x) => ({ x, d: Math.hypot(x.x - crab.x, x.y - crab.y) }))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 4);
+      return candidates.map(({ x }) => ({ fishId: x.id, fishType: x.type }));
     };
 
     const resolveHitOnFish = (
@@ -1328,16 +1589,15 @@ function FishingGameInner({
       opts?: { isHookHit?: boolean; isLaserHit?: boolean }
     ): boolean => {
       const f = fishes[fIdx];
-      if (!f) return false;
+      if (!f || f.state !== 'alive' || caughtFishIds.has(f.id)) return false;
       const snapshot: FishEntity = { ...f };
       f.flashTimer = 1.0;
-      f.hitBoostTimer = 0.45;
       f.hitCount += 1;
+      f.pendingHits += 1;
+      f.pendingHitSince = Date.now();
       playFishingSound('hit', soundEnabledRef.current);
 
-      const chainCount = snapshot.type === 'BOMB_CRAB'
-        ? Math.min(4, fishes.filter((x) => x.id !== snapshot.id && !x.isBoss && !x.isSpecial).length)
-        : 0;
+      const chainTargets = snapshot.type === 'BOMB_CRAB' ? pickChainTargetsForBombCrab(snapshot) : [];
 
       queuedHits.push({
         clientId: nextEntityId('hit'),
@@ -1345,12 +1605,102 @@ function FishingGameInner({
         power,
         isHookHit: Boolean(opts?.isHookHit),
         isLaserHit: Boolean(opts?.isLaserHit),
-        chainCount,
+        chainCount: chainTargets.length,
+        chainTargets,
       });
 
-      // Flush every hit immediately (zero artificial debounce) so catches pop crisply like real arcade fishing
       scheduleStepFlush(true);
       return true;
+    };
+
+    const findFishAtPoint = (px: number, py: number, pad = 12): FishEntity | null => {
+      let best: FishEntity | null = null;
+      let bestDist = Infinity;
+      for (let i = fishes.length - 1; i >= 0; i--) {
+        const f = fishes[i];
+        if (!isFishHittableInArena(f, elapsedTotal)) continue;
+        if (fishHitsCircle(f, px, py, pad, elapsedTotal)) {
+          const vis = getFishVisualPos(f, elapsedTotal);
+          const d = Math.hypot(vis.x - px, vis.y - py);
+          if (d < bestDist) {
+            bestDist = d;
+            best = f;
+          }
+        }
+      }
+      return best;
+    };
+
+    const isFishVisibleOnScreen = (f: FishEntity) =>
+      f.state === 'alive' && f.x >= 18 && f.x <= viewW - 18 && f.y >= 62 && f.y <= viewH - 88;
+
+    const pickBestAutoTarget = () => {
+      const visible = fishes.filter(isFishVisibleOnScreen);
+      if (visible.length === 0) {
+        selectedTargetIdRef.current = null;
+        return;
+      }
+      const best = [...visible].sort((a, b) => Number(b.isBoss) - Number(a.isBoss) || b.multiplier - a.multiplier)[0];
+      selectedTargetIdRef.current = best.id;
+    };
+
+    const updateAimFromClient = (clientX: number, clientY: number) => {
+      const rect = canvas.getBoundingClientRect();
+      cachedRect = rect;
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const scaleX = viewW / rect.width;
+      const scaleY = viewH / rect.height;
+      const localX = (clientX - rect.left) * scaleX;
+      const localY = (clientY - rect.top) * scaleY;
+      aimPosRef.current = {
+        x: Math.max(8, Math.min(viewW - 8, localX)),
+        y: Math.max(8, Math.min(viewH - 30, localY)),
+      };
+    };
+
+    const getAuthoritativeAimTarget = (): { x: number; y: number } => {
+      // Manual aim is ALWAYS 100% authoritative when touching or when lock-on is off
+      if (isPointerDownRef.current || !isLockOnModeRef.current || !selectedTargetIdRef.current) {
+        return aimPosRef.current;
+      }
+      const locked = fishes.find(
+        (f) => f.id === selectedTargetIdRef.current && f.state === 'alive' && !caughtFishIds.has(f.id)
+      );
+      if (locked && isFishVisibleOnScreen(locked)) {
+        return getFishVisualPos(locked, elapsedTotal);
+      }
+      selectedTargetIdRef.current = null;
+      return aimPosRef.current;
+    };
+
+    const handlePointerDown = (clientX: number, clientY: number) => {
+      refreshCachedRect();
+      updateAimFromClient(clientX, clientY);
+      const origin = getCannonOrigin();
+      const angle = computeClampedAimAngle(origin.x, origin.y, aimPosRef.current.x, aimPosRef.current.y);
+      cannonAngleRef.current = angle;
+      smoothAimPosRef.current = { ...aimPosRef.current };
+
+      if (isLockOnModeRef.current && fishes.length > 0) {
+        const picked = findFishAtPoint(aimPosRef.current.x, aimPosRef.current.y, 24);
+        if (picked) {
+          selectedTargetIdRef.current = picked.id;
+          playFishingSound('lock_on', soundEnabledRef.current);
+        } else {
+          selectedTargetIdRef.current = null;
+        }
+      }
+      fireBullet();
+      lastShotAtRef.current = Date.now();
+    };
+
+    const handlePointerMove = (clientX: number, clientY: number) => {
+      updateAimFromClient(clientX, clientY);
+      if (isPointerDownRef.current) {
+        const origin = getCannonOrigin();
+        cannonAngleRef.current = computeClampedAimAngle(origin.x, origin.y, aimPosRef.current.x, aimPosRef.current.y);
+        smoothAimPosRef.current = { ...aimPosRef.current };
+      }
     };
 
     const fireBullet = () => {
@@ -1374,46 +1724,36 @@ function FishingGameInner({
 
       cannonRecoilRef.current = 11;
       muzzleFlashTimerRef.current = 0.085;
-      setHasInteracted(true);
+      setHasInteracted((prev) => (prev ? prev : true));
 
       if (cost >= 2000000) playFishingSound('laser_heavy', soundEnabledRef.current);
       else if (cost >= 100000) playFishingSound('laser_medium', soundEnabledRef.current);
       else playFishingSound('laser_light', soundEnabledRef.current);
 
       const origin = getCannonOrigin();
-      let tx = smoothAimPosRef.current.x;
-      let ty = smoothAimPosRef.current.y;
-      let targetFishId: string | undefined;
-      const bulletSpeed = cost >= 2000000 ? 960 : cost >= 100000 ? 920 : 880;
-
-      if (isLockOnModeRef.current && selectedTargetIdRef.current) {
-        const locked = fishes.find((f) => f.id === selectedTargetIdRef.current);
-        if (locked) {
-          tx = locked.x;
-          ty = locked.y;
-          targetFishId = locked.id;
-        }
-      }
-
-      const dx = tx - origin.x;
-      const rawDy = ty - origin.y;
-      const clampedDy = rawDy > -10 ? -10 : rawDy;
-      const targetAngle = Math.max(-Math.PI + 0.14, Math.min(-0.14, Math.atan2(clampedDy, dx)));
-      const angle = targetFishId ? targetAngle : cannonAngleRef.current;
-
       const tier = getCannonTier(cost);
       const muzzleDist = getCannonMuzzleDist(tier);
+      const bulletSpeed = cost >= 2000000 ? 980 : cost >= 100000 ? 930 : 890;
 
+      // Authoritative unified target: in manual aim, this is strictly the player's chosen coordinate
+      const target = getAuthoritativeAimTarget();
+      const angle = computeClampedAimAngle(origin.x, origin.y, target.x, target.y);
+      cannonAngleRef.current = angle;
+      smoothAimPosRef.current = { x: target.x, y: target.y };
+
+      const muzzleX = origin.x + Math.cos(angle) * muzzleDist;
+      const muzzleY = origin.y + Math.sin(angle) * muzzleDist;
+
+      // Pure straight ballistic trajectory: bullet fires directly along cannon angle and laser sight
       bullets.push({
         id: nextEntityId('bul'),
-        x: origin.x + Math.cos(angle) * muzzleDist,
-        y: origin.y + Math.sin(angle) * muzzleDist,
+        x: muzzleX,
+        y: muzzleY,
         vx: Math.cos(angle) * bulletSpeed,
         vy: Math.sin(angle) * bulletSpeed,
         speed: bulletSpeed,
         power: cost,
         bounces: 0,
-        targetFishId,
         glowHex: tier.glowHex,
         trail: [],
       });
@@ -1428,7 +1768,7 @@ function FishingGameInner({
         return;
       }
 
-      setHasInteracted(true);
+      setHasInteracted((prev) => (prev ? prev : true));
       pulseHaptic(16);
       laserCooldownUntilRef.current = now + 4000;
       cannonRecoilRef.current = 14;
@@ -1436,17 +1776,10 @@ function FishingGameInner({
       playFishingSound('laser_heavy', soundEnabledRef.current);
 
       const origin = getCannonOrigin();
-      let tx = aimPosRef.current.x;
-      let ty = aimPosRef.current.y;
-      if (selectedTargetIdRef.current) {
-        const locked = fishes.find((f) => f.id === selectedTargetIdRef.current);
-        if (locked) {
-          tx = locked.x;
-          ty = locked.y;
-        }
-      }
-      const angle = Math.atan2(Math.min(-18, ty - origin.y), tx - origin.x);
+      const target = getAuthoritativeAimTarget();
+      const angle = computeClampedAimAngle(origin.x, origin.y, target.x, target.y);
       cannonAngleRef.current = angle;
+      smoothAimPosRef.current = { x: target.x, y: target.y };
 
       const activeMuzzleDist = getCannonMuzzleDist(getCannonTier(cost));
       const x1 = origin.x + Math.cos(angle) * activeMuzzleDist;
@@ -1457,30 +1790,33 @@ function FishingGameInner({
 
       laserBeams.push({ x1, y1, x2, y2, age: 0, duration: 0.42 });
 
-      // Strike up to 10 fish, queuing fire + hits in ONE atomic server step!
+      // Strike up to 10 alive in-arena fish, queuing fire + hits in ONE atomic server step!
       const hitIndices: number[] = [];
       for (let i = fishes.length - 1; i >= 0 && hitIndices.length < 10; i--) {
         const f = fishes[i];
-        if (fishHitsSegment(f, x1, y1, x2, y2, 18)) {
+        if (!isFishHittableInArena(f, elapsedTotal) || caughtFishIds.has(f.id)) continue;
+        const segRes = fishHitsSegment(f, x1, y1, x2, y2, 16, elapsedTotal);
+        if (segRes.hit) {
           if (playerGoldRef.current < cost) break;
           pendingFireCostRef.current += cost;
           playerGoldRef.current = Math.max(0, lastServerCoinsRef.current - pendingFireCostRef.current);
           statsGoldSpentRef.current += cost;
           f.flashTimer = 1.0;
-          f.hitBoostTimer = 0.45;
           f.hitCount += 1;
+          f.pendingHits += 1;
+          f.pendingHitSince = Date.now();
           hitIndices.push(i);
           if (nets.length >= 16) nets.shift();
           nets.push({
-            x: f.x,
-            y: f.y,
+            x: segRes.hitX,
+            y: segRes.hitY,
             colorHex: '#4ADE80',
             age: 0,
             duration: 0.24,
             startR: 12,
             endR: f.isBoss ? 56 : 40,
           });
-          spawnSparks(f.x, f.y, '#4ADE80', 6);
+          spawnSparks(segRes.hitX, segRes.hitY, '#4ADE80', 6);
         }
       }
       if (hitIndices.length > 0) {
@@ -1488,17 +1824,16 @@ function FishingGameInner({
         coalesceFireItem('laser', cost, hitIndices.length);
         for (const fIdx of hitIndices) {
           const f = fishes[fIdx];
-          if (!f) continue;
-          const chainCount = f.type === 'BOMB_CRAB'
-            ? Math.min(4, fishes.filter((x) => x.id !== f.id && !x.isBoss && !x.isSpecial).length)
-            : 0;
+          if (!f || f.state !== 'alive') continue;
+          const chainTargets = f.type === 'BOMB_CRAB' ? pickChainTargetsForBombCrab(f) : [];
           queuedHits.push({
             clientId: nextEntityId('hit'),
             fish: { ...f },
             power: cost,
             isHookHit: false,
             isLaserHit: true,
-            chainCount,
+            chainCount: chainTargets.length,
+            chainTargets,
           });
         }
         schedulePlayerGoldUiSync(false);
@@ -1523,35 +1858,28 @@ function FishingGameInner({
       coalesceFireItem('hook', baseCost, 1);
       scheduleStepFlush(true);
 
-      setHasInteracted(true);
+      setHasInteracted((prev) => (prev ? prev : true));
       pulseHaptic(14);
 
       hookCooldownUntilRef.current = now + 6000;
       playFishingSound('lock_on', soundEnabledRef.current);
 
       const origin = getCannonOrigin();
-      const visibleHookCandidates = fishes.filter(isFishVisibleOnScreen);
-      const hookPool = visibleHookCandidates.length > 0 ? visibleHookCandidates : fishes;
-      const lockedCandidate = selectedTargetIdRef.current
-        ? fishes.find((f) => f.id === selectedTargetIdRef.current && isFishVisibleOnScreen(f))
-        : null;
-      const target =
-        lockedCandidate ||
-        [...hookPool].sort((a, b) => Number(b.isBoss) - Number(a.isBoss) || b.multiplier - a.multiplier)[0];
-
-      const tx = target ? target.x : aimPosRef.current.x;
-      const ty = target ? target.y : aimPosRef.current.y;
-      const angle = Math.atan2(Math.min(-18, ty - origin.y), tx - origin.x);
+      const muzzleDist = getCannonMuzzleDist(getCannonTier(baseCost));
+      const hookSpeed = 760;
+      const target = getAuthoritativeAimTarget();
+      const angle = computeClampedAimAngle(origin.x, origin.y, target.x, target.y);
       cannonAngleRef.current = angle;
+      smoothAimPosRef.current = { x: target.x, y: target.y };
 
       activeHook = {
         phase: 'extend',
-        x: origin.x + Math.cos(angle) * 36,
-        y: origin.y + Math.sin(angle) * 36,
-        vx: Math.cos(angle) * 740,
-        vy: Math.sin(angle) * 740,
+        x: origin.x + Math.cos(angle) * muzzleDist,
+        y: origin.y + Math.sin(angle) * muzzleDist,
+        vx: Math.cos(angle) * hookSpeed,
+        vy: Math.sin(angle) * hookSpeed,
         angle,
-        targetFishId: target?.id,
+        targetFishId: isLockOnModeRef.current && selectedTargetIdRef.current ? selectedTargetIdRef.current : undefined,
         age: 0,
         power: baseCost,
         costPaid: hookCost,
@@ -1560,32 +1888,25 @@ function FishingGameInner({
     };
 
     const triggerJarBonus = () => {
+      if (barrelRequestPending) return;
       if (jarChargeRef.current < 100) {
         const orig = getCannonOrigin();
         pushPopup(52, orig.y - 26, `شحن البرميل ${Math.floor(jarChargeRef.current)}%`, '#FDE047');
         playFishingSound('click', soundEnabledRef.current);
         return;
       }
-      const visibleForJar = fishes.filter(isFishVisibleOnScreen);
-      const jarPool = visibleForJar.length > 0 ? visibleForJar : fishes;
+      const visibleForJar = fishes.filter((f) => f.state === 'alive' && !caughtFishIds.has(f.id) && isFishVisibleOnScreen(f));
+      const jarPool = visibleForJar.length > 0
+        ? visibleForJar
+        : fishes.filter((f) => f.state === 'alive' && !caughtFishIds.has(f.id) && isFishHittableInArena(f, elapsedTotal));
       if (jarPool.length === 0) {
         const orig = getCannonOrigin();
         pushPopup(orig.x, orig.y - 52, 'انتظر ظهور الأسماك', '#FDE047');
         playFishingSound('click', soundEnabledRef.current);
         return;
       }
-      jarChargeRef.current = 0;
-      setJarCharge(0);
-      freezeUntilRef.current = Date.now() + 3600;
-      cameraShakeRef.current = Math.max(cameraShakeRef.current, 10);
-      pulseHaptic(24);
-      playFishingSound('big_win', soundEnabledRef.current);
 
-      const cx = viewW * 0.5;
-      const cy = viewH * 0.45;
-      spawnExplosion(cx, cy, '#FDE047', '#F97316', Math.max(viewW, viewH) * 0.4, true);
-      pushPopup(cx, cy, '⚡ انفجار البرميل المتفجر!', '#FDE047', true);
-
+      barrelRequestPending = true;
       const cost = bulletCostRef.current;
       const ordered = [...jarPool].sort((a, b) => Number(b.isBoss) - Number(a.isBoss) || b.multiplier - a.multiplier);
       const jarTargets: PendingHitItem[] = [];
@@ -1597,80 +1918,26 @@ function FishingGameInner({
           bossIncluded = true;
         }
         f.flashTimer = 1.0;
-        f.hitBoostTimer = 0.45;
         f.hitCount += 1;
+        f.pendingHits += 1;
+        f.pendingHitSince = Date.now();
+        const chainTargets = f.type === 'BOMB_CRAB' ? pickChainTargetsForBombCrab(f) : [];
         jarTargets.push({
           clientId: nextEntityId('jar'),
           fish: { ...f },
           power: cost,
           isHookHit: false,
           isLaserHit: false,
-          chainCount: f.type === 'BOMB_CRAB' ? Math.min(4, fishes.length - 1) : 0,
+          chainCount: chainTargets.length,
+          chainTargets,
         });
       }
       if (jarTargets.length > 0) {
+        // Trigger explosion & freeze synchronously ONLY after server confirms barrelTriggered
         void flushFishingStep(jarTargets);
+      } else {
+        barrelRequestPending = false;
       }
-    };
-
-    const isFishVisibleOnScreen = (f: FishEntity) =>
-      f.x >= 18 && f.x <= viewW - 18 && f.y >= 62 && f.y <= viewH - 88;
-
-    const pickBestAutoTarget = () => {
-      const visible = fishes.filter(isFishVisibleOnScreen);
-      if (visible.length === 0) {
-        selectedTargetIdRef.current = null;
-        return;
-      }
-      const best = [...visible].sort((a, b) => Number(b.isBoss) - Number(a.isBoss) || b.multiplier - a.multiplier)[0];
-      selectedTargetIdRef.current = best.id;
-    };
-
-    const updateAimFromClient = (clientX: number, clientY: number) => {
-      const rect = cachedRect || canvas.getBoundingClientRect();
-      cachedRect = rect;
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const scaleX = viewW / rect.width;
-      const scaleY = viewH / rect.height;
-      const localX = (clientX - rect.left) * scaleX;
-      const localY = (clientY - rect.top) * scaleY;
-      aimPosRef.current = {
-        x: Math.max(6, Math.min(viewW - 6, localX)),
-        y: Math.max(6, Math.min(viewH - 18, localY)),
-      };
-    };
-
-    const handlePointerDown = (clientX: number, clientY: number) => {
-      refreshCachedRect();
-      updateAimFromClient(clientX, clientY);
-      // Instant crisp snap on first tap so single-taps hit accurately while dragging glides smoothly
-      smoothAimPosRef.current = { ...aimPosRef.current };
-      const origin = getCannonOrigin();
-      const rawDx = smoothAimPosRef.current.x - origin.x;
-      const rawDy = smoothAimPosRef.current.y - origin.y;
-      const initAng = Math.max(-Math.PI + 0.14, Math.min(-0.14, Math.atan2(rawDy > -10 ? -10 : rawDy, rawDx)));
-      cannonAngleRef.current = initAng;
-
-      if (isLockOnModeRef.current && fishes.length > 0) {
-        let nearest: FishEntity | null = null;
-        let minDist = Infinity;
-        for (const f of fishes) {
-          if (!isFishVisibleOnScreen(f)) continue;
-          if (fishHitsCircle(f, aimPosRef.current.x, aimPosRef.current.y, 24)) {
-            const d = Math.hypot(f.x - aimPosRef.current.x, f.y - aimPosRef.current.y);
-            if (d < minDist) {
-              minDist = d;
-              nearest = f;
-            }
-          }
-        }
-        if (nearest) {
-          selectedTargetIdRef.current = nearest.id;
-          playFishingSound('lock_on', soundEnabledRef.current);
-        }
-      }
-      fireBullet();
-      lastShotAtRef.current = Date.now();
     };
 
     engineActionsRef.current = {
@@ -1679,11 +1946,13 @@ function FishingGameInner({
       triggerHook,
       triggerJarBonus,
       clearPond: () => {
-        for (let i = fishes.length - 1; i >= 0; i--) removeFish(i);
+        for (let i = fishes.length - 1; i >= 0; i--) {
+          removeFish(i);
+        }
         setStage(GameStage.NORMAL);
       },
       pickAutoLockTarget: pickBestAutoTarget,
-      handlePointerMove: updateAimFromClient,
+      handlePointerMove,
       handlePointerDown,
     };
 
@@ -1724,7 +1993,6 @@ function FishingGameInner({
 
     let rafId = 0;
     let lastPerf = performance.now();
-    let elapsedTotal = 0;
     let spawnAcc = 0;
     let tideAcc = 18;
     let bossAcc = 18;
@@ -1825,16 +2093,6 @@ function FishingGameInner({
       for (let i = fishes.length - 1; i >= 0; i--) {
         const f = fishes[i];
         f.flashTimer = Math.max(0, f.flashTimer - dt * 5.2);
-        f.hitBoostTimer = Math.max(0, f.hitBoostTimer - dt);
-        if (f.hitNudgeX || f.hitNudgeY) {
-          const damp = Math.exp(-dt * 16);
-          f.hitNudgeX = (f.hitNudgeX ?? 0) * damp;
-          f.hitNudgeY = (f.hitNudgeY ?? 0) * damp;
-          if (Math.abs(f.hitNudgeX) < 0.08 && Math.abs(f.hitNudgeY) < 0.08) {
-            f.hitNudgeX = 0;
-            f.hitNudgeY = 0;
-          }
-        }
 
         // Integrated smooth swim phase (never jumps when speed/freeze changes)
         const baseRate = f.isBoss
@@ -1852,7 +2110,7 @@ function FishingGameInner({
                   : f.type === 'PUFFER_FISH'
                     ? 4.6
                     : 5.4 + f.speed * 0.03;
-        const swimRate = (isFrozen ? 0.85 : baseRate) * (f.hitBoostTimer > 0 ? 1.48 : 1.0);
+        const swimRate = isFrozen ? 0.85 : baseRate;
         f.swimPhase += dt * swimRate;
 
         if (!isFrozen) {
@@ -1969,9 +2227,9 @@ function FishingGameInner({
               surge = 0.9 + Math.sin(f.swimPhase * 1.05) * 0.16;
             }
           }
-          const speedBoost = (f.hitBoostTimer > 0 ? (f.multiplier <= 5 ? 0.78 : 1.1) : 1.0) * surge;
-          f.x += f.vx * speedBoost * dt;
-          f.y += f.vy * speedBoost * dt;
+          // Pure delta-time swimming: completely independent of player aiming, firing, or pending hit state
+          f.x += f.vx * surge * dt;
+          f.y += f.vy * surge * dt;
 
           const prevAngle = f.angle;
           const targetAngle = Math.atan2(f.vy, f.vx);
@@ -2004,7 +2262,7 @@ function FishingGameInner({
           const targetBend = Math.max(-1, Math.min(1, (angDiff / Math.max(0.008, dt)) * bendSens));
           f.turnBend += (targetBend - f.turnBend) * (1 - Math.exp(-dt * 7.2));
 
-          // Spawn delicate micro-bubble trails behind fast swimmers, jet-thrusting octopus & fleeing fish
+          // Spawn delicate micro-bubble trails behind fast swimmers & jet-thrusting octopus
           const isJettingOctopus = f.type === 'GOLDEN_OCTOPUS' && Math.sin(f.swimPhase * 0.85) > 0.72;
           if (
             !isPerformanceMode &&
@@ -2012,9 +2270,8 @@ function FishingGameInner({
             (f.type === 'PURPLE_SHARK' ||
               f.type === 'MANTA_RAY' ||
               f.type === 'GOLDEN_DRAGON_BOSS' ||
-              isJettingOctopus ||
-              f.hitBoostTimer > 0) &&
-            Math.random() < dt * (f.hitBoostTimer > 0 ? 9 : isJettingOctopus ? 7 : 3.8)
+              isJettingOctopus) &&
+            Math.random() < dt * (isJettingOctopus ? 7 : 3.8)
           ) {
             const backDist = f.hitRadius * 0.72;
             wakeBubbles.push({
@@ -2085,25 +2342,13 @@ function FishingGameInner({
       drawBuffer.sort((a, b) => a.zDepth - b.zDepth);
       for (let i = 0; i < drawBuffer.length; i++) {
         const f = drawBuffer[i];
-        const bobAmp =
-          f.type === 'GOLDEN_DRAGON_BOSS'
-            ? 0
-            : f.type === 'BOMB_CRAB'
-              ? 0.9
-              : f.type === 'PUFFER_FISH'
-                ? 3.6
-                : f.isBoss
-                  ? 3.4
-                  : f.type === 'MANTA_RAY'
-                    ? 2.8
-                    : 2.1;
-        const bobFreq = f.type === 'PUFFER_FISH' ? 1.5 : 1.75;
+        const vis = getFishVisualPos(f, elapsedTotal);
         const hitPulse = f.flashTimer > 0.01 ? 1 + f.flashTimer * (f.isBoss ? 0.022 : 0.048) : 1;
         drawArticulatedFish(
           ctx,
           f.type,
-          f.x + (f.hitNudgeX ?? 0),
-          f.y + Math.sin(elapsedTotal * bobFreq + f.tidePhase) * bobAmp + (f.hitNudgeY ?? 0),
+          vis.x,
+          vis.y,
           f.angle,
           f.baseScale * hitPulse,
           f.swimPhase,
@@ -2116,20 +2361,19 @@ function FishingGameInner({
         );
       }
 
-      // Lock-On Reticle (auto-releases if target leaves the visible arena)
-      let targetAimX = aimPosRef.current.x;
-      let targetAimY = aimPosRef.current.y;
+      // Lock-On Reticle (only shows when user explicitly turned on lock-on mode)
       if (isLockOnModeRef.current && selectedTargetIdRef.current) {
-        const locked = fishes.find((f) => f.id === selectedTargetIdRef.current);
+        const locked = fishes.find(
+          (f) => f.id === selectedTargetIdRef.current && f.state === 'alive' && !caughtFishIds.has(f.id)
+        );
         if (locked && isFishVisibleOnScreen(locked)) {
-          targetAimX = locked.x;
-          targetAimY = locked.y;
-          drawLockReticle(ctx, locked.x, locked.y, Math.max(24, locked.hitRadius * 0.9), elapsedTotal);
+          const vis = getFishVisualPos(locked, elapsedTotal);
+          drawLockReticle(ctx, vis.x, vis.y, Math.max(24, locked.hitRadius * 0.9), elapsedTotal);
         } else {
           selectedTargetIdRef.current = null;
-          if (isAutoShootRef.current) pickBestAutoTarget();
+          if (!isPointerDownRef.current && isAutoShootRef.current && isLockOnModeRef.current) pickBestAutoTarget();
         }
-      } else if (isLockOnModeRef.current && isAutoShootRef.current) {
+      } else if (!isPointerDownRef.current && isLockOnModeRef.current && isAutoShootRef.current) {
         pickBestAutoTarget();
       }
 
@@ -2147,22 +2391,30 @@ function FishingGameInner({
         const origin = getCannonOrigin();
         activeHook.age += dt;
         if (activeHook.phase === 'extend') {
+          const prevHX = activeHook.x;
+          const prevHY = activeHook.y;
           activeHook.x += activeHook.vx * dt;
           activeHook.y += activeHook.vy * dt;
           let hitIdx = -1;
+          let hitX = activeHook.x;
+          let hitY = activeHook.y;
           for (let fIdx = fishes.length - 1; fIdx >= 0; fIdx--) {
             const f = fishes[fIdx];
-            if (fishHitsCircle(f, activeHook.x, activeHook.y, 16)) {
+            if (!isFishHittableInArena(f, elapsedTotal) || caughtFishIds.has(f.id)) continue;
+            const seg = fishHitsSegment(f, prevHX, prevHY, activeHook.x, activeHook.y, 12, elapsedTotal);
+            if (seg.hit) {
               hitIdx = fIdx;
+              hitX = seg.hitX;
+              hitY = seg.hitY;
               break;
             }
           }
           if (hitIdx !== -1) {
-            const target = fishes[hitIdx];
             activeHook.hasHit = true;
-            spawnSparks(target.x, target.y, '#84CC16', 10);
-            pushShockwave({ x: target.x, y: target.y, colorHex: '#84CC16', age: 0, duration: 0.42, maxR: 72 });
-            // 5× bet Hook deals 5× catch power using its launch power (never current cannon power)
+            activeHook.x = hitX;
+            activeHook.y = hitY;
+            spawnSparks(hitX, hitY, '#84CC16', 10);
+            pushShockwave({ x: hitX, y: hitY, colorHex: '#84CC16', age: 0, duration: 0.42, maxR: 72 });
             resolveHitOnFish(hitIdx, activeHook.power, { isHookHit: true });
             activeHook.phase = 'retract';
           } else if (
@@ -2194,25 +2446,9 @@ function FishingGameInner({
         }
       }
 
-      // 6. Update & Draw Energy Bullets with Trails & Ricochets
+      // 6. Update & Draw Energy Bullets with Straight Ballistics, Trails, Ricochets & Exact Contact Collision
       for (let bIdx = bullets.length - 1; bIdx >= 0; bIdx--) {
         const b = bullets[bIdx];
-        if (b.targetFishId) {
-          const locked = fishes.find((f) => f.id === b.targetFishId);
-          if (locked) {
-            const dx = locked.x - b.x;
-            const dy = locked.y - b.y;
-            const curAng = Math.atan2(b.vy, b.vx);
-            const targetAng = Math.atan2(dy, dx);
-            const nextAng = lerpAngle(curAng, targetAng, 1 - Math.exp(-dt * 18));
-            b.vx = Math.cos(nextAng) * b.speed;
-            b.vy = Math.sin(nextAng) * b.speed;
-          } else {
-            // Target disappeared — clear lock so bullet hits any fish instead of passing through!
-            b.targetFishId = undefined;
-          }
-        }
-
         const prevX = b.x;
         const prevY = b.y;
         b.trail.push({ x: prevX, y: prevY });
@@ -2257,23 +2493,19 @@ function FishingGameInner({
         drawEnergyBullet(ctx, b.x, b.y, b.vx, b.vy, b.glowHex, b.power);
 
         let hitHandled = false;
+        const bulletRadius = 4;
         for (let fIdx = fishes.length - 1; fIdx >= 0; fIdx--) {
           const f = fishes[fIdx];
-          if (b.targetFishId && f.id !== b.targetFishId) continue;
+          if (!isFishHittableInArena(f, elapsedTotal) || caughtFishIds.has(f.id)) continue;
 
-          const extraRadius = f.multiplier <= 5 ? 8 : 3;
-          if (fishHitsSegment(f, prevX, prevY, b.x, b.y, extraRadius)) {
+          const segRes = fishHitsSegment(f, prevX, prevY, b.x, b.y, bulletRadius, elapsedTotal);
+          if (segRes.hit) {
             hitHandled = true;
             const tier = getCannonTier(b.power);
-            // Instant crisp woven net burst on every bullet impact (real arcade fishing feel)
-            const bSpd = Math.hypot(b.vx, b.vy) || 1;
-            const nudgeMag = f.isBoss ? 2.2 : 3.8;
-            f.hitNudgeX = Math.max(-5.5, Math.min(5.5, (f.hitNudgeX ?? 0) + (b.vx / bSpd) * nudgeMag));
-            f.hitNudgeY = Math.max(-5.5, Math.min(5.5, (f.hitNudgeY ?? 0) + (b.vy / bSpd) * nudgeMag));
-            if (nets.length >= 16) nets.shift();
+            if (nets.length >= 10) nets.shift();
             nets.push({
-              x: b.x,
-              y: b.y,
+              x: segRes.hitX,
+              y: segRes.hitY,
               colorHex: tier.netHex,
               age: 0,
               duration: 0.22,
@@ -2281,20 +2513,21 @@ function FishingGameInner({
               endR: tier.barrelCount >= 4 ? 46 : tier.barrelCount === 3 ? 40 : 34,
             });
             pushShockwave({
-              x: b.x,
-              y: b.y,
+              x: segRes.hitX,
+              y: segRes.hitY,
               colorHex: f.isBoss ? '#FEF08A' : tier.glowHex,
               age: 0,
               duration: 0.18,
               maxR: f.multiplier >= 20 || f.isBoss ? 24 : 18,
             });
-            spawnSparks(b.x, b.y, tier.glowHex, 5);
+            spawnSparks(segRes.hitX, segRes.hitY, tier.glowHex, 5);
             resolveHitOnFish(fIdx, b.power);
             bullets.splice(bIdx, 1);
             break;
           }
         }
         if (hitHandled) continue;
+
       }
 
       // 7. Expanding Capture Nets, Sparks, Lightning, Shockwaves, Coins
@@ -2430,19 +2663,19 @@ function FishingGameInner({
         drawSpinningCoin(ctx, c.x, c.y, 10, c.age * c.spin);
       }
 
-      // 8. 3D Cannon Turret Silky Aiming & Recoil (Zero Snapping While Holding & Sweeping)
+      // 8. 3D Cannon Turret Crisp Aiming & Recoil
       const origin = getCannonOrigin();
-      const aimAlpha = 1 - Math.exp(-rawDt * 30);
-      smoothAimPosRef.current.x += (targetAimX - smoothAimPosRef.current.x) * aimAlpha;
-      smoothAimPosRef.current.y += (targetAimY - smoothAimPosRef.current.y) * aimAlpha;
-
-      const aimDx = smoothAimPosRef.current.x - origin.x;
-      const aimRawDy = smoothAimPosRef.current.y - origin.y;
-      const desiredAngle = Math.max(
-        -Math.PI + 0.14,
-        Math.min(-0.14, Math.atan2(aimRawDy > -10 ? -10 : aimRawDy, aimDx))
-      );
-      cannonAngleRef.current = lerpAngle(cannonAngleRef.current, desiredAngle, 1 - Math.exp(-rawDt * 24));
+      const activeTarget = getAuthoritativeAimTarget();
+      const desiredAngle = computeClampedAimAngle(origin.x, origin.y, activeTarget.x, activeTarget.y);
+      if (isPointerDownRef.current) {
+        cannonAngleRef.current = desiredAngle;
+        smoothAimPosRef.current = { x: activeTarget.x, y: activeTarget.y };
+      } else {
+        cannonAngleRef.current = lerpAngle(cannonAngleRef.current, desiredAngle, 1 - Math.exp(-rawDt * 40));
+        const aimAlpha = 1 - Math.exp(-rawDt * 40);
+        smoothAimPosRef.current.x += (activeTarget.x - smoothAimPosRef.current.x) * aimAlpha;
+        smoothAimPosRef.current.y += (activeTarget.y - smoothAimPosRef.current.y) * aimAlpha;
+      }
       cannonRecoilRef.current = Math.max(0, cannonRecoilRef.current - rawDt * 52);
       muzzleFlashTimerRef.current = Math.max(0, muzzleFlashTimerRef.current - rawDt);
 
@@ -2451,7 +2684,7 @@ function FishingGameInner({
         const muzzleDist = getCannonMuzzleDist(activeCannonTier);
         const muzzleX = origin.x + Math.cos(cannonAngleRef.current) * muzzleDist;
         const muzzleY = origin.y + Math.sin(cannonAngleRef.current) * muzzleDist;
-        const aimDist = Math.max(muzzleDist + 48, Math.hypot(aimDx, aimRawDy));
+        const aimDist = Math.max(muzzleDist + 48, Math.hypot(activeTarget.x - origin.x, activeTarget.y - origin.y));
         const laserEndX = origin.x + Math.cos(cannonAngleRef.current) * aimDist;
         const laserEndY = origin.y + Math.sin(cannonAngleRef.current) * aimDist;
         drawAimLaser(ctx, muzzleX, muzzleY, laserEndX, laserEndY, activeCannonTier.glowHex, elapsedTotal);
@@ -2559,19 +2792,19 @@ function FishingGameInner({
     const onWinPointerMove = (e: PointerEvent) => {
       if (!isPointerDownRef.current) return;
       if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
-      updateAimFromClient(e.clientX, e.clientY);
+      handlePointerMove(e.clientX, e.clientY);
     };
     const onWinPointerUp = (e: PointerEvent) => {
       if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
       releasePointer();
     };
     const onWinTouchMove = (e: TouchEvent) => {
-      if (!isPointerDownRef.current || e.touches.length === 0) return;
+      if (!isPointerDownRef.current || activePointerIdRef.current !== null || e.touches.length === 0) return;
       const touch = e.touches[0];
-      updateAimFromClient(touch.clientX, touch.clientY);
+      handlePointerMove(touch.clientX, touch.clientY);
     };
     const onWinTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length === 0) releasePointer();
+      if (activePointerIdRef.current === null && e.touches.length === 0) releasePointer();
     };
     const onVisibilityChange = () => {
       if (document.hidden) releasePointer();

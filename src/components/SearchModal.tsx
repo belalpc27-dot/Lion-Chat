@@ -481,9 +481,11 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                                   onCopy={() => handleCopyId({ stopPropagation: () => {} } as any, u.id)}
                                 />
                               </span>
-                              <span className="text-[11px] text-[#5B507A] font-medium truncate inline-flex items-center">
-                                <CountryFlagBadge value={u.country || 'الوطن العربي 🌍'} />
-                              </span>
+                              {u.country && !u.country.includes('الوطن العربي') && (
+                                <span className="text-[11px] text-[#5B507A] font-medium inline-flex items-center shrink-0">
+                                  <CountryFlagBadge value={u.country} flagOnly />
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>

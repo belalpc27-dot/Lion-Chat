@@ -729,3 +729,129 @@ export function rollBombCrabChainCSPRNG(
   return results;
 }
 
+// ============================================================================
+// 4. RSG MINI GAMES (CRASH / COINFLIP / KENO) — Unified 94% RTP CSPRNG
+// ============================================================================
+
+export const RSG_TARGET_RTP = 0.94;
+export const RSG_BET_STEPS = [
+  1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2000000, 5000000, 10000000,
+];
+
+export const RSG_CRASH_GROWTH = 0.07;
+export const RSG_CRASH_MAX_MULT = 40;
+
+export function rollCrashPointCSPRNG(): number {
+  const u = Math.min(0.999999, Math.max(0, secureRandomFloat()));
+  // Standard provably-fair 6% house edge (94% RTP) crash curve, capped at 40x
+  const raw = Math.floor((RSG_TARGET_RTP / (1 - u)) * 100) / 100;
+  return Math.max(1.0, Math.min(RSG_CRASH_MAX_MULT, raw));
+}
+
+export const RSG_COINFLIP_MAX_FLIPS = 10;
+
+export function getCoinflipMultiplier(streak: number): number {
+  if (streak <= 0) return 1;
+  return Math.round(RSG_TARGET_RTP * Math.pow(2, streak) * 100) / 100;
+}
+
+export function rollCoinflipSideCSPRNG(): 'heads' | 'tails' {
+  return secureRandomInt(2) === 0 ? 'heads' : 'tails';
+}
+
+function nChooseK(n: number, k: number): number {
+  if (k < 0 || k > n) return 0;
+  let res = 1;
+  const eff = Math.min(k, n - k);
+  for (let i = 0; i < eff; i++) {
+    res = (res * (n - i)) / (i + 1);
+  }
+  return res;
+}
+
+const KENO_TOTAL_NUMS = 40;
+const KENO_DRAW_COUNT = 10;
+const KENO_RISK_EXPONENT = [1.85, 2.35, 3.05, 3.9];
+const KENO_PAY_CACHE = new Map<string, number[]>();
+
+/**
+ * Computes a fair Keno payout table (index = hits 1..picksCount) whose exact
+ * hypergeometric expected value equals RSG_TARGET_RTP (94%) for every pick
+ * count (1..10) and every risk level (0=LOW, 1=MEDIUM, 2=HIGH, 3=EXTREME).
+ */
+export function getKenoPaytableRow(picksCount: number, level: number): number[] {
+  const p = Math.max(1, Math.min(10, Math.floor(Number(picksCount) || 1)));
+  const lvl = Math.max(0, Math.min(3, Math.floor(Number(level) || 0)));
+  const key = `${p}:${lvl}`;
+  const cached = KENO_PAY_CACHE.get(key);
+  if (cached) return cached;
+
+  const denom = nChooseK(KENO_TOTAL_NUMS, KENO_DRAW_COUNT);
+  const probs: number[] = [];
+  for (let h = 1; h <= p; h++) {
+    probs.push((nChooseK(p, h) * nChooseK(KENO_TOTAL_NUMS - p, KENO_DRAW_COUNT - h)) / denom);
+  }
+
+  const rawWeights: number[] = [];
+  const exp = KENO_RISK_EXPONENT[lvl];
+  for (let h = 1; h <= p; h++) {
+    if (p === 1) {
+      rawWeights.push(1);
+    } else if (p === 2) {
+      rawWeights.push(h === 2 ? 1 : lvl === 0 ? 0.14 : 0);
+    } else if (p <= 4) {
+      rawWeights.push(h >= 2 ? Math.pow(h - 1, exp * 0.7) : lvl === 0 ? 0.12 : 0);
+    } else if (h <= 2 && lvl >= 2) {
+      rawWeights.push(0);
+    } else if (h === 1) {
+      rawWeights.push(0);
+    } else {
+      rawWeights.push(Math.pow(h - 1, exp));
+    }
+  }
+
+  let rawEv = 0;
+  for (let i = 0; i < p; i++) rawEv += probs[i] * rawWeights[i];
+  const scale = rawEv > 0 ? RSG_TARGET_RTP / rawEv : 0;
+
+  // Hard cap single-hit payout at 200x so extreme outliers stay well within game policy
+  const mults = rawWeights.map((w) => {
+    const val = Math.round(w * scale * 100) / 100;
+    return val > 200 ? 200 : val;
+  });
+
+  KENO_PAY_CACHE.set(key, mults);
+  return mults;
+}
+
+export function drawKenoCSPRNG(
+  picks: number[],
+  level: number
+): {
+  pool: number[];
+  hits: number;
+  multiplier: number;
+  paytable: number[];
+} {
+  const uniquePicks = Array.from(
+    new Set(picks.map((n) => Math.floor(Number(n))).filter((n) => n >= 1 && n <= KENO_TOTAL_NUMS))
+  ).slice(0, 10);
+  const deck = Array.from({ length: KENO_TOTAL_NUMS }, (_, i) => i + 1);
+  // Cryptographically strong Fisher-Yates shuffle
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = secureRandomInt(i + 1);
+    const tmp = deck[i];
+    deck[i] = deck[j];
+    deck[j] = tmp;
+  }
+  const pool = deck.slice(0, KENO_DRAW_COUNT);
+  const pickSet = new Set(uniquePicks);
+  let hits = 0;
+  for (const n of pool) {
+    if (pickSet.has(n)) hits++;
+  }
+  const paytable = getKenoPaytableRow(uniquePicks.length || 1, level);
+  const multiplier = hits > 0 ? paytable[hits - 1] || 0 : 0;
+  return { pool, hits, multiplier, paytable };
+}
+

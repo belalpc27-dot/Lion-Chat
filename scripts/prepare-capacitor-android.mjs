@@ -85,7 +85,7 @@ manifest = ensureXmlAttr(manifest, 'application', 'android:enableOnBackInvokedCa
 // Lock MainActivity to portrait, singleTask for deep-link auth return, & smooth keyboard resizing
 manifest = ensureXmlAttr(manifest, 'activity', 'android:screenOrientation', 'portrait');
 manifest = ensureXmlAttr(manifest, 'activity', 'android:launchMode', 'singleTask');
-manifest = ensureXmlAttr(manifest, 'activity', 'android:windowSoftInputMode', 'adjustResize');
+manifest = ensureXmlAttr(manifest, 'activity', 'android:windowSoftInputMode', 'adjustNothing');
 
 // Register lionchat://auth deep link so Chrome returns straight back to the app after Google Sign-In
 if (!manifest.includes('android:scheme="lionchat"')) {

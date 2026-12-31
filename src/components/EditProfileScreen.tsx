@@ -74,6 +74,7 @@ interface EditProfileScreenProps {
   onImageUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
   onSubmit: (e: React.FormEvent) => void;
   onCancel: () => void;
+  canUseAnimatedAvatar?: boolean;
 }
 
 function formatBirthDateDisplay(isoDate: string): string {
@@ -121,6 +122,7 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
   onImageUpload,
   onSubmit,
   onCancel,
+  canUseAnimatedAvatar = false,
 }) => {
   const { dir, countryName } = useAppI18n();
   const [showGenderPicker, setShowGenderPicker] = useState(false);
@@ -263,7 +265,7 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
       >
         <div className="flex-1 min-h-0 overflow-y-auto px-5 pb-6 max-w-md w-full mx-auto">
           {/* Center Circular Avatar with Bottom Frosted "تعديل" Band */}
-          <div className="flex justify-center mt-2 mb-6">
+          <div className="flex flex-col items-center gap-2 mt-2 mb-6">
             <label
               htmlFor="edit-profile-avatar-file"
               className="relative w-[86px] h-[86px] rounded-full overflow-hidden border-[2.5px] border-white shadow-[0_6px_18px_rgba(17,24,39,0.1)] bg-[#F3F4F6] cursor-pointer active:scale-95 transition-transform block"
@@ -284,6 +286,9 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
                 <span className="text-[11px] font-bold text-[#374151]">تعديل</span>
               </div>
             </label>
+            <span className={`text-[10.5px] font-bold ${canUseAnimatedAvatar ? 'text-amber-600' : 'text-[#6B7280]'}`}>
+              {canUseAnimatedAvatar ? 'يمكنك رفع صورة متحركة بصيغة GIF' : 'الصورة المتحركة متاحة لأعضاء VIP 6 و 7 و 8 فقط'}
+            </span>
           </div>
 
           {/* ألبومي (My Album) */}
@@ -489,9 +494,6 @@ export const EditProfileScreen: React.FC<EditProfileScreenProps> = ({
                 <div className="flex items-center gap-3">
                   <span className="w-[24px] h-[18px] rounded-[3px] bg-[#F3F4F6] border border-[#E5E7EB] flex items-center justify-center text-[15px] leading-none shrink-0 overflow-hidden">
                     <CountryFlagBadge value={countryDisplay.flag} flagOnly />
-                  </span>
-                  <span dir="ltr" className="text-[14px] font-bold text-[#111827]">
-                    {countryDisplay.code}
                   </span>
                 </div>
 

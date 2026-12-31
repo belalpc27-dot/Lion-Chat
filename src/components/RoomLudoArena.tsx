@@ -1700,20 +1700,9 @@ export const RoomLudoArena: React.FC<RoomLudoArenaProps> = ({
 
       {/* Loading Splash Transition */}
       {loadProgress < 100 ? (
-        <div className="w-full py-12 flex flex-col items-center justify-center gap-4">
-          <div className="w-64 h-6 rounded-full bg-[#063D2C]/90 border border-[#5DE0B5]/35 p-0.5 shadow-xl relative overflow-hidden">
-            <div
-              className="h-full rounded-full transition-all duration-200 flex items-center justify-center relative overflow-hidden"
-              style={{
-                width: `${loadProgress}%`,
-                backgroundImage:
-                  'repeating-linear-gradient(-45deg, #FB923C, #FB923C 8px, #F59E0B 8px, #F59E0B 16px)',
-              }}
-            />
-            <span className="absolute inset-0 flex items-center justify-center text-[11px] font-black text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.7)] tabular-nums">
-              Loading... (%{loadProgress})
-            </span>
-          </div>
+        <div className="w-full py-16 flex flex-col items-center justify-center gap-3 pointer-events-none">
+          <div className="w-9 h-9 rounded-full border-2 border-emerald-300/30 border-t-emerald-300 animate-spin" />
+          <span className="text-xs font-bold text-white/85">لودو 🎲</span>
         </div>
       ) : game.status === 'lobby' ? (
         /* Lobby View */

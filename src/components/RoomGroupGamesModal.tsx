@@ -4,6 +4,7 @@ import { Dices, HelpCircle, Play, RotateCw, Trophy, Users, X, Sparkles, Crown, Z
 import { RoomGroupGameKind, RoomGroupGameState, User } from '../types.ts';
 import { useAppI18n } from '../utils/i18n.tsx';
 import { useBottomSheetSwipe } from '../hooks/useBottomSheetSwipe.ts';
+import { getAuthHeaders } from '../utils/authToken.ts';
 
 interface RoomGroupGamesModalProps {
   isOpen: boolean;
@@ -44,7 +45,8 @@ export const RoomGroupGamesModal: React.FC<RoomGroupGamesModalProps> = ({
     try {
       const res = await fetch(`/api/rooms/${roomId}/group-game`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           action,
           userId: currentUser.id,

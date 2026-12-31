@@ -30,6 +30,8 @@ interface RoomEntranceOverlayProps {
   customEntrances?: StoreEntranceItem[];
   previewItem?: StoreEntranceItem | null;
   zIndexClass?: string;
+  onPlaybackStarted?: (durationMs: number) => void;
+  onPlaybackFinished?: () => void;
 }
 
 const MAX_ENTRANCE_SVGA_CACHE = 10;
@@ -1679,6 +1681,8 @@ export const RoomEntranceOverlay: React.FC<RoomEntranceOverlayProps> = ({
   customEntrances = [],
   previewItem = null,
   zIndexClass = 'z-[10050]',
+  onPlaybackStarted,
+  onPlaybackFinished,
 }) => {
   const { dir } = useAppI18n();
   const isPortrait = useIsPortraitViewport(0.68);
@@ -2019,6 +2023,8 @@ export const RoomEntranceOverlay: React.FC<RoomEntranceOverlayProps> = ({
                         sharpen={0.28}
                         edgeSoftness={0.075}
                         className="w-full h-full"
+                        onStarted={({ durationMs }) => onPlaybackStarted?.(durationMs)}
+                        onFinished={() => onPlaybackFinished?.()}
                       />
                     </div>
                   ) : entranceMeta.videoUrl ? (

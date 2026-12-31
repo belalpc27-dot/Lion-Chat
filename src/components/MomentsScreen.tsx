@@ -341,7 +341,9 @@ export const MomentsScreen: React.FC<MomentsScreenProps> = React.memo(({
                                   {post.authorName}
                                 </span>
                                 {Number(post.authorVipLevel) > 0 && <VipBadgeChip vipLevel={Number(post.authorVipLevel)} size="xs" />}
-                                {post.authorCountry && <CountryFlagBadge value={post.authorCountry} />}
+                                {post.authorCountry && !post.authorCountry.includes('الوطن العربي') && (
+                                  <CountryFlagBadge value={post.authorCountry} flagOnly />
+                                )}
                               </div>
                               <span className="text-[10px] font-bold text-[#7E729F] tabular-nums">
                                 {new Date(post.createdAt).toLocaleString(lang, { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' })}

@@ -91,6 +91,33 @@ export const REGISTERED_GAME_POLICIES: Record<string, RegisteredGamePolicy> = {
     rateWindowMs: 5000,
     maxReasonableMultiplier: 1200,
   },
+  'rsg-crash': {
+    gameKey: 'rsg-crash',
+    mode: 'session',
+    minBet: 100,
+    maxBet: 10_000_000,
+    maxRequestsPerWindow: 50,
+    rateWindowMs: 5000,
+    maxReasonableMultiplier: 40,
+  },
+  'rsg-coinflip': {
+    gameKey: 'rsg-coinflip',
+    mode: 'session',
+    minBet: 100,
+    maxBet: 10_000_000,
+    maxRequestsPerWindow: 45,
+    rateWindowMs: 5000,
+    maxReasonableMultiplier: 1000,
+  },
+  'rsg-keno': {
+    gameKey: 'rsg-keno',
+    mode: 'instant',
+    minBet: 100,
+    maxBet: 10_000_000,
+    maxRequestsPerWindow: 30,
+    rateWindowMs: 5000,
+    maxReasonableMultiplier: 200,
+  },
 };
 
 export function getRegisteredGamePolicy(gameKey: string): RegisteredGamePolicy | null {

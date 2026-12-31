@@ -1,0 +1,901 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coinflip demo</title>
+<style>
+  @font-face { font-family: "Orbitron"; src: url("fonts/Orbitron.ttf") format("truetype"); font-weight: 400 900; }
+  /* UI kit 2026-10-13: Rajdhani for all UI text */
+  @font-face { font-family: "Rajdhani"; src: url("fonts/Rajdhani-SemiBold.ttf") format("truetype"); font-weight: 600; }
+  @font-face { font-family: "Rajdhani"; src: url("fonts/Rajdhani-Bold.ttf") format("truetype"); font-weight: 700; }
+  html, body { margin: 0; height: 100%; background: #0b0a18; overflow: hidden; font-family: Rajdhani, Arial, Helvetica, sans-serif; font-weight: 700; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  #app { position: fixed; inset: 0; overflow: hidden; }
+  #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: hidden; background: #160f33; }
+  /* claude.ai wraps the page with img{max-width:100%}: sprites must keep their own size */
+  .spr { max-width: none !important; position: absolute; display: block; pointer-events: none; user-select: none; -webkit-user-drag: none; }
+  /* full-stage layer containers must not swallow clicks meant for elements under them */
+  .abs { position: absolute; pointer-events: none; }
+  .hit, .inp, .sel { pointer-events: auto; }
+  .nine { position: absolute; box-sizing: border-box; border-style: solid; pointer-events: none; }
+  .nine9 { position: absolute; display: block; pointer-events: none; }
+  .lbl { position: absolute; white-space: nowrap; line-height: 1; transform: translate(-50%, -50%); pointer-events: none; color: #fff; }
+  .lbl.left { transform: translate(0, -50%); }
+  .hit { position: absolute; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  .off { opacity: .45; cursor: default; }
+  .inp, .sel { position: absolute; background: transparent; border: 0; outline: 0; color: #fff; font: 700 24px Rajdhani, Arial, sans-serif; padding: 0; }
+  .inp:disabled, .sel:disabled { color: #fff; opacity: .55; }
+  .sel { -webkit-appearance: none; appearance: none; cursor: pointer; }
+  .sel option { background: #1f2940; color: #fff; }
+  .shine { position: absolute; border-radius: 50%; overflow: hidden; pointer-events: none; }
+  .shine::after { content: ""; position: absolute; top: -10%; bottom: -10%; width: 45%; left: -60%;
+    background: linear-gradient(100deg, rgba(255,255,255,0) 0%, rgba(255,255,255,.5) 50%, rgba(255,255,255,0) 100%);
+    transform: skewX(-18deg); animation: shine 3.6s ease-in-out infinite; }
+  @keyframes shine { 0% { left: -60%; } 28% { left: 120%; } 100% { left: 120%; } }
+  .aitem { position: absolute; width: 0; height: 0; transition: transform .15s ease-out; }
+  .hov { transition: transform .15s ease-out; }
+  .aitem > * { transition: opacity .25s; }
+  .aitem.dim > * { opacity: .35; }
+  .aitem .hitc { position: absolute; border-radius: 50%; cursor: pointer; pointer-events: auto; }
+  .pop { transform: scale(0); transition: transform .18s ease-out; }
+  .pop.in { transform: scale(1); }
+  .switch { position: absolute; border-radius: 15px; transition: background .2s; cursor: pointer; pointer-events: auto; }
+  .switch .knob { position: absolute; top: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .2s; }
+  .sheet { position: absolute; border-radius: 20px; pointer-events: auto; box-shadow: 0 -12px 40px rgba(0,0,0,.45); }
+  .popup { position: absolute; border-radius: 22px; display: none; box-shadow: 0 18px 40px rgba(0,0,0,.45); z-index: 90; pointer-events: none; }
+  .popup.show { display: block; }
+  .toast { position: absolute; transform: translateX(-50%); background: rgba(10,8,24,.92); color: #fff; padding: 12px 22px; border-radius: 12px; font-size: 22px; display: none; white-space: nowrap; z-index: 100; pointer-events: none; border: 2px solid rgba(255,84,112,.7); }
+  #screens { display: none !important; }
+  /* kit top bar (Keno / Chicken Road / Plinko - ui.js + style.css of the UI kit 2026-10-13) */
+  .kbar-title { position: absolute; white-space: nowrap; color: #e8f0ff; font-weight: 600; letter-spacing: .12em; opacity: .55; }
+  .kbar-cap { color: #96a5d7; font-weight: 700; letter-spacing: .04em; }
+  .kbtn { position: absolute; box-sizing: border-box; display: flex; align-items: center; justify-content: center; overflow: hidden;
+    border-radius: 12px; border: 3px solid #f08cf0; background: rgba(80, 76, 150, .88); color: #e8f0ff; font-weight: 700;
+    box-shadow: inset 0 0 14px rgba(255, 140, 240, .35), 0 0 10px rgba(255, 52, 200, .35); padding: .08em 0 0; cursor: pointer; }
+  .kbtn.cy { border-color: #8cf6ff; box-shadow: inset 0 0 14px rgba(140, 246, 255, .3), 0 0 10px rgba(0, 232, 255, .35); }
+  .kbtn.vi { border-color: #c4a6ff; box-shadow: inset 0 0 14px rgba(196, 166, 255, .3), 0 0 10px rgba(150, 100, 255, .35); }
+  .kbtn:hover { filter: brightness(1.12); }
+  .kbtn, .hitc, .switch, .inp, .sel { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+</style>
+<script src="../../rsg-server-bridge.js?v=3"></script>
+</head>
+<body>
+<div id="app"><div id="stage"></div></div>
+<div id="screens"><button data-s="auto">Auto</button><button data-s="desktop">1920×1080</button><button data-s="mobile">1080×1920</button></div>
+<script id="manifest">window.MANIFEST = {"bg": {"x": 0, "y": 0, "w": 1920, "h": 1080}, "coin_heads": {"x": 574, "y": 306, "w": 350, "h": 366}, "coin_tails": {"x": 574, "y": 303, "w": 350, "h": 366}, "auto_coin_heads": {"x": 611, "y": 313, "w": 190, "h": 194}, "auto_coin_tails": {"x": 611, "y": 311, "w": 190, "h": 194}, "auto_fx_heads": {"x": 596, "y": 298, "w": 220, "h": 233}, "auto_fx_tails": {"x": 596, "y": 296, "w": 220, "h": 233}, "auto_glow_lose": {"x": 549, "y": 252, "w": 315, "h": 315}, "auto_glow_win": {"x": 549, "y": 252, "w": 315, "h": 315}, "auto_badge": {"x": 748, "y": 285, "w": 77, "h": 79}, "auto_res_heads": {"x": 549, "y": 285, "w": 89, "h": 90}, "auto_res_tails": {"x": 549, "y": 281, "w": 89, "h": 89}, "frame_2": {"x": 606, "y": 306, "w": 306, "h": 366}, "frame_3": {"x": 683, "y": 301, "w": 191, "h": 384}, "frame_4": {"x": 665, "y": 320, "w": 160, "h": 341}, "frame_5": {"x": 603, "y": 306, "w": 314, "h": 366}, "hud": {"x": 0, "y": 0, "w": 1920, "h": 52}, "hist_strip": {"x": 54, "y": 899, "w": 1402, "h": 123}, "hist_empty": {"x": 293, "y": 934, "w": 56, "h": 56}, "hist_heads": {"x": 93, "y": 936, "w": 53, "h": 53}, "hist_tails": {"x": 160, "y": 936, "w": 53, "h": 53}, "panel": {"x": 1484, "y": 63, "w": 412, "h": 989}, "tabs_base": {"x": 0, "y": 0, "w": 0, "h": 0}, "tab_active": {"x": 1509, "y": 84, "w": 202, "h": 86}, "field": {"x": 1518, "y": 208, "w": 215, "h": 68}, "field_wide": {"x": 1518, "y": 328, "w": 344, "h": 68}, "btn_small": {"x": 1740, "y": 207, "w": 60, "h": 70}, "btn_heads": {"x": 1518, "y": 407, "w": 169, "h": 71}, "btn_tails": {"x": 1692, "y": 408, "w": 169, "h": 71}, "btn_bet": {"x": 1487, "y": 466, "w": 405, "h": 131}, "btn_dice": {"x": 1616, "y": 589, "w": 146, "h": 146}, "colors": {"field": "#191833", "panel": "#0b0b1b", "btn": "#504c96", "tab": "#e9c24a", "tabs_base": "#000000", "rim": "#ff9e41", "rim_tails": "#03ffff"}, "disc": {"coin_heads": {"x": 15, "y": 15, "w": 320, "h": 326}, "coin_tails": {"x": 15, "y": 15, "w": 320, "h": 326}, "auto_coin_heads": {"x": 1, "y": 1, "w": 188, "h": 192}, "auto_coin_tails": {"x": 1, "y": 1, "w": 188, "h": 192}, "frame_2": {"x": 15, "y": 15, "w": 276, "h": 326}, "frame_3": {"x": 15, "y": 15, "w": 160, "h": 345}, "frame_4": {"x": 1, "y": 1, "w": 159, "h": 340}, "frame_5": {"x": 15, "y": 15, "w": 284, "h": 326}}, "tab_inactive": {"x": 1700, "y": 98, "w": 157, "h": 58}, "hud_fg": {"x": 34, "y": 0, "w": 1878, "h": 52}, "layout": {"box_tab_m": {"x": 1526, "y": 101, "w": 168, "h": 52}, "lbl_tab_m": {"x": 1577, "y": 121, "w": 67, "h": 13, "size": 20, "color": "#F8F4EB"}, "box_tab_a": {"x": 1703, "y": 101, "w": 151, "h": 52}, "lbl_tab_a": {"x": 1756, "y": 121, "w": 41, "h": 13, "size": 20, "color": "#96A5D7"}, "box_bet": {"x": 1520, "y": 210, "w": 211, "h": 64}, "cap_bet": {"x": 1527, "y": 188, "w": 91, "h": 12, "size": 18, "color": "#96A5D7"}, "val_bet": {"x": 1557, "y": 234, "w": 47, "h": 18, "size": 28, "color": "#E8F0FF"}, "box_profit": {"x": 1520, "y": 330, "w": 340, "h": 64}, "cap_profit": {"x": 1526, "y": 308, "w": 150, "h": 14, "size": 18, "color": "#96A5D7"}, "val_profit": {"x": 1546, "y": 354, "w": 48, "h": 18, "size": 28, "color": "#E8F0FF"}, "box_half": {"x": 1743, "y": 210, "w": 54, "h": 64}, "lbl_half": {"x": 1758, "y": 236, "w": 24, "h": 13, "size": 20, "color": "#E8F0FF"}, "box_double": {"x": 1806, "y": 210, "w": 54, "h": 64}, "lbl_double": {"x": 1823, "y": 235, "w": 20, "h": 15, "size": 22, "color": "#E8F0FF"}, "box_betbtn": {"x": 1521, "y": 523, "w": 337, "h": 83}, "lbl_bet": {"x": 1670, "y": 554, "w": 48, "h": 22, "size": 34, "color": "#FFFFFF"}, "balance": {"x": 1550, "y": 17, "w": 114, "h": 18, "size": 22, "color": "#E8F0FF"}}}; window.ASSET_V = "20261014164650";</script>
+<script>
+"use strict";
+// SFX test hooks: the platform shell provides RSGSFX (silent when the game runs on its own)
+const __sfx = (fn, ...a) => { try { const s = window.RSGSFX || (window.parent !== window && window.parent.RSGSFX); if (s && s[fn]) s[fn](...a); } catch (e) {} };
+// test panel: the platform shell provides RSGTEST to force round outcomes (no effect when the game runs on its own)
+const __test = () => { try { return window.RSGTEST || (window.parent !== window && window.parent.RSGTEST) || null; } catch (e) { return null; } };
+const M = window.MANIFEST, V = window.ASSET_V || "", C = M.colors, D = M.disc;
+const MAX_FLIPS = 10, MIN_BET = 100, MAX_BET = 10000000;
+const AUTO_BET_STEPS = [100, 500, 1000];
+const __bridge = () => window.RSG_BRIDGE || null;
+const MUTED = "#a3acc9", WIN = "#3be08a", LOSE = "#ff5470";
+const stage = document.getElementById("stage");
+const center = (key) => { const b = M[key], d = D[key]; return [b.x + d.x + d.w / 2, b.y + d.y + d.h / 2]; };
+const [DCX, DCY] = center("coin_heads");          // coin centre in the desktop PSD
+const [ACX, ACY] = center("auto_coin_heads");     // autobet coin centre in the desktop PSD
+
+// Desktop = the PSD as is. Mobile is assembled from the desktop art (no mobile art yet): field on top, panel below.
+const LAYOUTS = {
+  desktop: { W: 1920, H: 1080, coin: [DCX, DCY], field: { cx: 755, cy: 470, w: 1400, h: 790 }, toast: [755, 830],
+    hist: { strip: [70, 900, 1370, 110], n: 20, x0: 94, y: 936, step: 67 },
+    abar: { strip: [70, 900, 1370, 110], f1: [94, 945, 640, 52], f2: [776, 945, 640, 52], capY: 925, cap: 16, val: 26 } },
+  mobile: { W: 1080, H: 1920, coin: [540, 470], bgK: 1, field: { cx: 540, cy: 470, w: 1030, h: 700 }, toast: [540, 790],
+    hist: { strip: [40, 830, 1000, 110], n: 14, x0: 66, y: 859, step: 69 },
+    abar: { strip: [40, 830, 1000, 110], f1: [60, 878, 470, 52], f2: [550, 878, 470, 52], capY: 857, cap: 18, val: 26 } },
+};
+let L = null, el = {};
+
+// ---------- helpers ----------
+const src = (key) => "assets/" + key + ".png?v=" + V;
+function img(key, x, y, w, h, parent) {
+  const b = M[key], e = document.createElement("img");
+  e.className = "spr"; e.src = src(key); e.draggable = false;
+  Object.assign(e.style, { left: (x ?? b.x) + "px", top: (y ?? b.y) + "px", width: (w ?? b.w) + "px", height: (h ?? b.h) + "px" });
+  (parent || stage).appendChild(e); return e;
+}
+// UI kit sprites (2026-10-13) carry glow / the BET ring around the button: slice = glow margin + corner, and the
+// margin is drawn OUTSIDE the given box (border-image-outset), so x, y, w, h stay the button itself
+// margins around the button box [top, right, bottom, left], from the manifest vs the PSD button boxes
+const marg = (k, x, y, w, h) => (M[k] && M[k].w) ? [y - M[k].y, M[k].x + M[k].w - x - w, M[k].y + M[k].h - y - h, x - M[k].x] : [0, 0, 0, 0];
+// plates / captions as the artist placed them in the PSD (build_demo.py exports them; fallbacks = the old template)
+const LY = Object.assign({
+  box_tab_m: { x: 1526, y: 101, w: 168, h: 52 }, lbl_tab_m: { x: 1577, y: 121, w: 67, h: 13, size: 20, color: "#ffffff" },
+  box_tab_a: { x: 1700, y: 101, w: 154, h: 52 }, lbl_tab_a: { x: 1756, y: 121, w: 41, h: 13, size: 20, color: "#96a5d7" },
+  box_bet: { x: 1520, y: 210, w: 220, h: 64 }, cap_bet: { x: 1527, y: 188, w: 91, h: 12, size: 18, color: "#96a5d7" },
+  val_bet: { x: 1557, y: 234, w: 47, h: 18, size: 28, color: "#e8f0ff" },
+  box_profit: { x: 1520, y: 330, w: 340, h: 64 }, cap_profit: { x: 1526, y: 308, w: 150, h: 14, size: 18, color: "#96a5d7" },
+  val_profit: { x: 1546, y: 354, w: 48, h: 18, size: 28, color: "#e8f0ff" },
+  box_half: { x: 1746, y: 210, w: 54, h: 64 }, lbl_half: { size: 20 }, box_double: { x: 1806, y: 210, w: 54, h: 64 }, lbl_double: { size: 22 },
+  lbl_bet: { size: 34 }, balance: { x: 1550, y: 17, w: 114, h: 18, size: 22, color: "#e8f0ff" },
+}, M.layout || {});
+const cxOf = (b) => b.x + b.w / 2, cyOf = (b) => b.y + b.h / 2;
+// artist's rule: a caption sits on the LEFT edge of its plate (inset taken from the PSD), values inset a bit more
+const CAPX = LY.cap_bet.x - LY.box_bet.x, VALX = LY.val_profit.x - LY.box_profit.x;
+const MG = { tab_active: marg("tab_active", LY.box_tab_m.x, LY.box_tab_m.y, LY.box_tab_m.w, LY.box_tab_m.h),
+  tab_inactive: marg("tab_inactive", LY.box_tab_a.x, LY.box_tab_a.y, LY.box_tab_a.w, LY.box_tab_a.h),
+  btn_small: marg("btn_small", LY.box_half.x, LY.box_half.y, LY.box_half.w, LY.box_half.h) };
+const FX9 = { btn_bet: { sl: [44, 54], out: [22, 32] } };
+for (const k in MG) { const m = MG[k]; FX9[k] = { sl: m.map((v) => v + 12), out: m }; }
+// small button on its PSD box: the sprite carries a glow margin, drawn around the box
+function sbtnBox(key, b, t, size, fn, parent) {
+  const m = MG[key] || [0, 0, 0, 0];
+  return sbtn(key, b.x - m[3], b.y - m[0], b.w + m[1] + m[3], b.h + m[0] + m[2], t, size, fn, parent);
+}
+// stretch a UI sprite to another size keeping its rounded corners (9-slice), drawn ONCE into a canvas of the final
+// size: a CSS border-image shows hairline seams between the slices once the stage is scaled (artist: "grids")
+const SPR = {};
+function sprite(key) { if (!SPR[key]) { SPR[key] = new Image(); SPR[key].src = src(key); } return SPR[key]; }
+const quad = (a) => (a.length === 4 ? a : a.length === 2 ? [a[0], a[1], a[0], a[1]] : [a[0], a[0], a[0], a[0]]);   // t r b l
+function nine(key, x, y, w, h, sl, parent) {
+  const f = FX9[key], s = quad(f ? f.sl : [sl]), o = quad(f ? f.out : [0]);
+  const W = w + o[1] + o[3], H = h + o[0] + o[2];
+  const e = document.createElement("canvas"); e.className = "nine9";
+  Object.assign(e.style, { left: (x - o[3]) + "px", top: (y - o[0]) + "px", width: W + "px", height: H + "px" });
+  const K = 2; e.width = Math.round(W * K); e.height = Math.round(H * K);   // 2x: stays sharp when the stage is scaled up
+  const draw = () => {
+    const im = sprite(key), iw = im.naturalWidth, ih = im.naturalHeight;
+    if (iw < 2) return;   // element removed from the PSD: nothing to draw
+    const g = e.getContext("2d"); g.setTransform(K, 0, 0, K, 0, 0);
+    const sx = [0, s[3], iw - s[1], iw], sy = [0, s[0], ih - s[2], ih], dx = [0, s[3], W - s[1], W], dy = [0, s[0], H - s[2], H];
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+      const sw = sx[c + 1] - sx[c], sh = sy[r + 1] - sy[r], dw = dx[c + 1] - dx[c], dh = dy[r + 1] - dy[r];
+      if (sw > 0 && sh > 0 && dw > 0 && dh > 0) g.drawImage(im, sx[c], sy[r], sw, sh, dx[c], dy[r], dw, dh);
+    }
+  };
+  const im = sprite(key);
+  im.complete && im.naturalWidth ? draw() : im.addEventListener("load", draw);
+  (parent || stage).appendChild(e); return e;
+}
+function div(cls, x, y, w, h, parent) {
+  const e = document.createElement("div"); e.className = cls;
+  Object.assign(e.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
+  (parent || stage).appendChild(e); return e;
+}
+function txt(t, x, y, size, color, parent, left) {
+  const e = document.createElement("div"); e.className = "lbl" + (left ? " left" : ""); e.textContent = t;
+  Object.assign(e.style, { left: x + "px", top: y + "px", fontSize: size + "px", color: color || "#fff" });
+  (parent || stage).appendChild(e); return e;
+}
+function onTap(el, fn) {
+  let lastTap = 0;
+  const run = (ev) => {
+    if (el.classList.contains("off")) return;
+    const now = performance.now();
+    if (now - lastTap < 360) return;
+    lastTap = now;
+    fn(ev);
+  };
+  el.addEventListener("pointerdown", (ev) => {
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    if (ev.cancelable) ev.preventDefault();
+    run(ev);
+  });
+  el.addEventListener("click", (ev) => run(ev));
+}
+function hit(x, y, w, h, fn, parent) {
+  const e = div("hit", x, y, w, h, parent);
+  onTap(e, fn); return e;
+}
+function input(x, y, w, h, value, onchange, parent, size) {
+  const e = document.createElement("input"); e.className = "inp"; e.type = "text"; e.value = value; e.inputMode = "decimal";
+  Object.assign(e.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
+  if (size) e.style.fontSize = size + "px";
+  e.addEventListener("change", () => onchange(e)); e.addEventListener("keydown", (ev) => { if (ev.key === "Enter") e.blur(); ev.stopPropagation(); });
+  (parent || stage).appendChild(e); return e;
+}
+function select(x, y, w, h, parent, size) {
+  const s = document.createElement("select"); s.className = "sel";
+  for (let i = 1; i <= MAX_FLIPS; i++) { const o = document.createElement("option"); o.value = i; o.textContent = i; s.appendChild(o); }
+  Object.assign(s.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px", paddingLeft: "24px", fontSize: (size || 24) + "px" });
+  s.addEventListener("change", () => setFlips(+s.value)); parent.appendChild(s);
+  txt("▾", x + w - 26, y + h / 2 + 2, size || 24, "#fff", parent);
+  return s;
+}
+// a sprite button with a page-drawn caption; returns the click area (.g = whole group, .l = caption)
+function sbtn(key, x, y, w, h, t, size, fn, parent, sl) {
+  const g = div("abs", x, y, w, h, parent);
+  const face = sl ? nine(key, 0, 0, w, h, sl, g) : img(key, 0, 0, w, h, g);
+  const l = t ? txt(t, w / 2, h / 2, size, "#fff", g) : null;
+  const hh = hit(0, 0, w, h, fn, g); hh.g = g; hh.l = l; hh.face = face; return hh;
+}
+const money = (n) => (window.RSG_BRIDGE ? window.RSG_BRIDGE.fmtCoins(n) : Math.floor(Number(n) || 0).toLocaleString("en-US"));
+const mult = (n) => (n <= 0 ? 1 : 0.94 * Math.pow(2, n));           // 94% RTP: x1.88, x3.76, x7.52 ...
+const multTxt = (n) => (Math.round(mult(n) * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + "x";
+const rnd = () => (Math.random() < 0.5 ? "heads" : "tails");
+const num = (v, d) => { const x = parseFloat(String(v).replace(/,/g, "")); return isFinite(x) ? x : d; };
+
+const S = { screen: "auto", mode: "manual", bal: 0, balLoaded: false, betAdjusted: false, bet: 1000, round: null, busy: false, lastHist: [], face: "heads",
+  auto: { flips: 3, bets: 0, settings: false, onWin: { reset: true, pct: 0 }, onLoss: { reset: true, pct: 0 },
+          stopProfit: 0, stopLoss: 0, running: false, stopReq: false, inRound: false, base: 1000, profit: 0, left: 0, timer: null,
+          picks: Array.from({ length: 3 }, rnd), results: null, miss: -1 } };
+function syncDefaultBet() {
+  if (S.betAdjusted || S.round || !S.balLoaded) return;
+  if (S.bal >= MIN_BET && S.bet > S.bal) {
+    let pick = MIN_BET;
+    for (const s of AUTO_BET_STEPS) { if (s <= S.bal) pick = s; }
+    S.bet = pick;
+    S.auto.base = pick;
+  }
+}
+
+// =====================================================================================================
+// scene build (re-run on screen change; the game state S survives)
+// =====================================================================================================
+function build(screen) {
+  L = LAYOUTS[screen]; L.name = screen; el = {};
+  stage.innerHTML = ""; stage.style.width = L.W + "px"; stage.style.height = L.H + "px";
+  const mob = screen === "mobile";
+  if (mob) { const k = L.bgK; img("bg", L.coin[0] - DCX * k, L.coin[1] - DCY * k, M.bg.w * k, M.bg.h * k); }
+  else img("bg");
+  buildCoin();
+  el.cards = div("abs", 0, 0, L.W, L.H); el.cards.style.display = "none";
+  buildHistory();
+  (mob ? panelMobile : panelDesktop)();
+  (mob ? hudMobile : hudDesktop)();
+  el.popup = div("popup", 0, 0, 380, 220);
+  el.popup.style.background = C.panel; el.popup.style.border = "3px solid " + C.btn;
+  el.popTop = txt("", 190, 80, 64, WIN, el.popup); el.popBot = txt("", 190, 160, 32, "#fff", el.popup);
+  el.toast = div("toast", L.toast[0], L.toast[1], "auto", "auto");
+  el.toast.style.width = ""; el.toast.style.height = "";
+  showMode(); fit();
+}
+
+// ---------- coin ----------
+// at rest: her coin_heads / coin_tails; the turn plays the 32 built frames (assets/spin/, see spinCoin)
+function buildCoin() {
+  const [cx, cy] = L.coin;
+  // el.coin carries the toss, el.coinIn the hover zoom
+  el.coin = div("abs", 0, 0, L.W, L.H); el.coin.style.transformOrigin = cx + "px " + cy + "px";
+  el.coinIn = div("abs hov", 0, 0, L.W, L.H, el.coin); el.coinIn.style.transformOrigin = cx + "px " + cy + "px";
+  el.frames = {};
+  for (const k of ["coin_heads", "coin_tails", "frame_2", "frame_3", "frame_4", "frame_5"]) {
+    // every frame is centred by its coin body, not by its PSD position (the frames drift in the PSD)
+    const b = M[k], d = D[k], ox = d.x + d.w / 2, oy = d.y + d.h / 2;
+    const f = img(k, cx - ox, cy - oy, b.w, b.h, el.coinIn);
+    f.style.transformOrigin = ox + "px 50%";   // mirror around the coin centre
+    f.style.display = "none"; el.frames[k] = f;
+  }
+  // the turn (2026-10-14): 32 frames of one full turn built from her coins (coin_spin_frames.py); the face centre of a
+  // frame is at (SPIN_OX, SPIN_OY), heads face-on = frame 0, tails = 16
+  el.spin = document.createElement("img"); el.spin.className = "spr"; el.spin.draggable = false;
+  Object.assign(el.spin.style, { left: (cx - SPIN_OX) + "px", top: (cy - SPIN_OY) + "px", width: SPIN_W + "px", height: SPIN_H + "px", display: "none" });
+  el.coinIn.appendChild(el.spin);
+  const d = D.coin_heads;
+  el.shine = div("shine", cx - d.w / 2, cy - d.h / 2, d.w, d.h, el.coinIn);
+  const hz = div("hit", cx - d.w / 2, cy - d.h / 2, d.w, d.h, el.coin); hz.style.cursor = "default"; hz.style.borderRadius = "50%";
+  hoverZoom(hz, el.coinIn, 1, () => !S.busy);
+  showFrame(S.face === "heads" ? "coin_heads" : "coin_tails", false);
+}
+// coins grow a little under the cursor (artist, 2026-10-12)
+const HOVER = 1.06;
+function hoverZoom(zone, target, base, allowed) {
+  zone.addEventListener("mouseenter", () => { if (allowed()) target.style.transform = "scale(" + base * HOVER + ")"; });
+  zone.addEventListener("mouseleave", () => { target.style.transform = "scale(" + base + ")"; });
+}
+function showFrame(key, mirror) {
+  for (const k in el.frames) el.frames[k].style.display = k === key ? "" : "none";
+  el.frames[key].style.transform = mirror ? "scaleX(-1)" : "";
+}
+const FLIP_MS = 767, SQUASH = 0.13;   // 1150 ms / 1.5 (artist, 2026-10-12)
+const SPIN_N = 32, SPIN_W = 397, SPIN_H = 366, SPIN_OX = 199, SPIN_OY = 178, TOSS_ZOOM = 0.25;   // closer to the viewer at the top
+const SPIN = Array.from({ length: SPIN_N }, (_, i) => { const im = new Image(); im.src = "assets/spin/f_" + String(i).padStart(2, "0") + ".png?v=" + V; return im; });
+function spinCoin(res, done) {
+  const start = S.face, halves = res === start ? 4 : 5, total = halves * SPIN_N / 2, i0 = start === "heads" ? 0 : SPIN_N / 2;   // 2 or 2.5 turns
+  el.shine.style.display = "none"; el.coinIn.style.transform = "";
+  for (const k in el.frames) el.frames[k].style.display = "none";
+  el.spin.style.display = "";
+  __sfx("play", "F1"); __sfx("loop", "F2", true);
+  const t0 = performance.now();
+  // timer instead of requestAnimationFrame: rAF stops in a background tab and the game would hang
+  const tm = setInterval(() => {
+    const t = Math.min(1, (performance.now() - t0) / FLIP_MS), e = 1 - (1 - t) * (1 - t);
+    const fi = (i0 + Math.min(total, Math.round(e * total))) % SPIN_N;
+    const want = SPIN[fi].src; if (el.spin.src !== want) el.spin.src = want;
+    // squashed vertically while it spins (artist, 2026-10-12); the toss brings it closer to the viewer (2026-10-14)
+    const lift = Math.sin(Math.PI * t), sq = SQUASH * Math.min(1, t / 0.12, (1 - t) / 0.12), sc = 1 + lift * TOSS_ZOOM;
+    // no lift: the toss only zooms in (artist, 2026-10-14)
+    el.coin.style.transform = "scale(" + sc + "," + (sc * (1 - sq)) + ")";
+    if (t >= 1) {
+      clearInterval(tm); S.face = res; el.coin.style.transform = ""; el.spin.style.display = "none";
+      __sfx("loop", "F2", false); __sfx("play", "F3");
+      showFrame(res === "heads" ? "coin_heads" : "coin_tails", false); el.shine.style.display = "";
+      done();
+    }
+  }, 16);
+}
+
+// ---------- history strip (manual) / profit-on-win bar (auto) ----------
+function buildHistory() {
+  const h = L.hist, a = L.abar, mob = L.name === "mobile";
+  el.hist = div("abs", 0, 0, L.W, L.H);
+  mob ? nine("hist_strip", ...h.strip, 24, el.hist) : img("hist_strip", null, null, null, null, el.hist);
+  el.slots = [];
+  for (let i = 0; i < h.n; i++) {
+    const x = h.x0 + i * h.step;
+    img("hist_empty", x, h.y, 52, 52, el.hist);
+    const s = {};
+    for (const side of ["heads", "tails"]) { s[side] = img("hist_" + side, x - 1, h.y, 53, 53, el.hist); s[side].style.display = "none"; }
+    el.slots.push(s);
+  }
+  el.abar = div("abs", 0, 0, L.W, L.H); el.abar.style.display = "none";
+  mob ? nine("hist_strip", ...a.strip, 24, el.abar) : img("hist_strip", null, null, null, null, el.abar);
+  // no inner plates: the strip is the only frame (artist: "рамка внутри рамки"); values sit on the strip
+  el.pwCap = txt("POINTS ON WIN", a.f1[0] + CAPX, a.capY, a.cap, MUTED, el.abar, true);
+  el.pwVal = txt("0.00", a.f1[0] + CAPX, a.f1[1] + a.f1[3] / 2, a.val, "#fff", el.abar, true);
+  txt("WIN CHANCE", a.f2[0] + CAPX, a.capY, a.cap, MUTED, el.abar, true);
+  el.wcVal = txt("50 %", a.f2[0] + CAPX, a.f2[1] + a.f2[3] / 2, a.val, "#fff", el.abar, true);
+}
+
+// ---------- HUD ----------
+function hudDesktop() { el.balTxt = kitTopBar(false, "COINFLIP"); }
+// the desktop top bar is one picture: crop the bar, the logo and the three round icons out of it
+function crop(x, y, w, h, sx, sy, k, key = "hud") {   // a region of the HUD sprite (key "hud_fg" = logo / icons only)
+  const s = M[key] || M.hud, e = div("abs", x, y, w, h);
+  Object.assign(e.style, { backgroundImage: "url(" + src(M[key] ? key : "hud") + ")", backgroundSize: (s.w * k) + "px " + (s.h * k) + "px",
+    backgroundPosition: (-(sx - s.x) * k) + "px " + (-(sy - s.y) * k) + "px", backgroundRepeat: "no-repeat" });
+  return e;
+}
+function hudMobile() { el.balTxt = kitTopBar(true, "COINFLIP"); }
+// kit top bar, drawn like the kit draws it (no sprite): desktop bar 76 / title 30 / BALANCE + amount right to x 1680 /
+// icons 56 at 1704; mobile bar 120 / title 34 / amount 40 centred / icons 64 at 818 (artist: "as in the approved games")
+function kitTopBar(mobile, title, tag) {
+  tag = tag || (() => {});
+  const mk = (cls, x, y, w, h, css) => { const e = document.createElement("div"); if (cls) e.className = cls;
+    Object.assign(e.style, { position: "absolute", left: x + "px", top: y + "px" }, w != null ? { width: w + "px" } : {}, h != null ? { height: h + "px" } : {}, css || {});
+    stage.appendChild(e); return e; };
+  tag("top_bar"); mk("", 0, 0, mobile ? 1080 : 1920, mobile ? 120 : 76, { background: mobile ? "linear-gradient(rgba(6,6,18,.85), rgba(6,6,18,.3))" : "linear-gradient(rgba(6,6,18,.85), rgba(6,6,18,.4))" });
+  let amount;
+  if (!mobile) {
+    tag("title"); mk("kbar-title", 40, 18, 400, 40, { fontSize: "30px" }).textContent = title;
+    const row = mk("", 1000, 10, 680, 56, { display: "flex", alignItems: "center", justifyContent: "flex-end" });
+    const line = document.createElement("div"); Object.assign(line.style, { display: "flex", alignItems: "center", gap: "14px", lineHeight: 1, transform: "translateY(1px)" }); row.appendChild(line);
+    const cap = document.createElement("div"); cap.className = "kbar-cap"; Object.assign(cap.style, { fontSize: (28 * 0.95) + "px", transform: "translateY(.06em)" }); cap.textContent = "SCORE"; line.appendChild(cap);
+    amount = document.createElement("div"); Object.assign(amount.style, { fontSize: "36px", fontWeight: 600, color: "#e8f0ff", whiteSpace: "nowrap" }); line.appendChild(amount);
+  } else {
+    const mid = { display: "flex", alignItems: "center", paddingTop: ".08em", boxSizing: "border-box" };
+    tag("title"); mk("kbar-title", 40, 30, 300, 64, Object.assign({ fontSize: "34px" }, mid)).textContent = title;
+    amount = mk("", 330, 30, 420, 64, Object.assign({ justifyContent: "center", fontSize: "40px", fontWeight: 600, color: "#e8f0ff", whiteSpace: "nowrap" }, mid));
+  }
+  const size = mobile ? 64 : 56, x0 = mobile ? 818 : 1704, y0 = mobile ? 30 : 10;
+  [["cy", ""], ["", "i"]].forEach(([c, t], i) => {   // menu button removed (platform); sound + info at the right edge
+    tag(["btn_sound", "btn_info"][i]);
+    const b = mk("kbtn " + c, x0 + (i + 1) * (size + 10), y0, size, size, { fontSize: (size * 0.52) + "px" });
+    if (i === 0) { const g = document.createElement("div"); Object.assign(g.style, { width: "100%", height: "100%",
+      background: "url(assets/glyph_sound.png) center/" + Math.round(size * 68 / 56) + "px no-repeat" }); b.appendChild(g); b.style.padding = "0"; }
+    else b.textContent = t;
+    onTap(b, () => (i === 1 ? window.parent !== window ? window.parent.postMessage({ rsg: 'how' }, '*') : toast("Not active in the demo") : toast("Not active in the demo")));
+  });
+  return amount;
+}
+
+// ---------- panel: desktop (the PSD layout) ----------
+function panelDesktop() {
+  img("panel"); img("tabs_base");
+  el.tabOff = img("tab_inactive"); el.tab = img("tab_active");
+  const tm = LY.box_tab_m, ta = LY.box_tab_a, lm = LY.lbl_tab_m, la = LY.lbl_tab_a;
+  el.tabPos = { manual: [tm.x, tm.w], auto: [ta.x, ta.w] };
+  el.tabLbl = { manual: txt("MANUAL", cxOf(tm), cyOf(lm), lm.size), auto: txt("AUTO", cxOf(ta), cyOf(la), la.size) };
+  el.tabCol = { on: lm.color, off: la.color };
+  hit(tm.x, tm.y, tm.w, tm.h, () => setMode("manual")); hit(ta.x, ta.y, ta.w, ta.h, () => setMode("auto"));
+
+  const P = el.man = div("abs", 0, 0, 1920, 1080);
+  const bb = LY.box_bet, cb = LY.cap_bet, vb = LY.val_bet, bp = LY.box_profit, cp = LY.cap_profit, vp = LY.val_profit;
+  txt("POINTS", cb.x, cyOf(cb), cb.size, cb.color, P, true);
+  img("field", null, null, null, null, P);
+  el.betIn = input(vb.x, bb.y, bb.x + bb.w - vb.x - 8, bb.h, money(S.bet), (e) => setBet(num(e.value, S.bet)), P, vb.size);
+  el.betIn.style.color = vb.color;
+  el.half = sbtnBox("btn_small", LY.box_half, "1/2", LY.lbl_half.size, () => setBet(S.bet / 2), P);
+  el.dbl = sbtnBox("btn_small", LY.box_double, "2x", LY.lbl_double.size, () => setBet(S.bet * 2), P);
+  const PUP = Math.min(0, bb.y + bb.h + 10 - cp.y);   // artist: profit block up, close to the bet field but not touching
+  el.profCap = txt("POINTS ON WIN (1.00x)", cp.x, cyOf(cp) + PUP, cp.size, cp.color, P, true);
+  img("field_wide", M.field_wide.x, M.field_wide.y + PUP, null, null, P);
+  el.profVal = txt("0.00", vp.x, cyOf(bp) + PUP, vp.size, vp.color, P, true);
+  sideButtons(P, M.btn_heads.x, M.btn_heads.y, M.btn_tails.x, M.btn_tails.y, 1);
+  el.bet = img("btn_bet", null, null, null, null, P);
+  el.betCx = M.btn_bet.x + M.btn_bet.w / 2; el.betCy = M.btn_bet.y + M.btn_bet.h / 2;
+  el.betLbl = txt("PLAY", el.betCx, el.betCy, LY.lbl_bet.size, "#fff", P);
+  el.betSub = txt("", el.betCx, el.betCy + 20, 18, "#fff", P);
+  el.betHit = hit(M.btn_bet.x, M.btn_bet.y, M.btn_bet.w, M.btn_bet.h, () => mainButton(), P);
+  el.dice = sbtn("btn_dice", M.btn_dice.x, M.btn_dice.y, M.btn_dice.w, M.btn_dice.h, "", 0, () => flip(rnd()), P);
+
+  // auto: bet, flips per round, number of bets, Settings switch (opens On win ... Stop on loss in place), start, dice
+  const A = el.aut = div("abs", 0, 0, 1920, 1080);
+  txt("POINTS", 1520 + CAPX, 179, 16, MUTED, A, true);
+  img("field", 1520, 196, LY.box_bet.w, 52, A);
+  el.aBetIn = input(1520 + VALX, 196, LY.box_bet.w - VALX - 8, 52, money(S.bet), (e) => setBet(num(e.value, S.bet)), A);
+  el.aHalf = sbtnBox("btn_small", Object.assign({}, LY.box_half, { y: 196, h: 52 }), "1/2", 18, () => setBet(S.bet / 2), A);
+  el.aDbl = sbtnBox("btn_small", Object.assign({}, LY.box_double, { y: 196, h: 52 }), "2x", 20, () => setBet(S.bet * 2), A);
+  txt("FLIPS PER ROUND", 1520 + CAPX, 265, 16, MUTED, A, true);
+  img("field_wide", 1520, 282, 340, 52, A);
+  el.flipsSel = select(1520, 282, 340, 52, A);
+  txt("NUMBER OF ROUNDS", 1520 + CAPX, 351, 16, MUTED, A, true);
+  img("field_wide", 1520, 368, 340, 52, A);
+  el.betsIn = input(1544, 368, 260, 52, "0", (e) => setBets(num(e.value, 0)), A);
+  txt("∞", 1832, 394, 30, MUTED, A);
+  txt("SETTINGS", 1520, 452, 18, MUTED, A, true);
+  el.sw = div("switch", 1810, 438, 50, 30, A); el.knob = div("knob", 3, 3, 24, 24, el.sw);
+  onTap(el.sw, () => { if (!S.auto.running) { __sfx("play", "U6"); S.auto.settings = !S.auto.settings; applyUI(); } });
+  el.sett = div("abs", 0, 0, 1920, 1080, A);
+  const WO = { x: 1520, rw: 90, gap: 8, w: 340, h: 52, cap: 16, txt: 15, val: 22, cx: 1690 };
+  el.onWin = winLossRow("ON WIN", 506, "onWin", WO);
+  el.onLoss = winLossRow("ON MISS", 594, "onLoss", WO);
+  txt("STOP ON GAIN", 1520 + CAPX, 670, 16, MUTED, el.sett, true);
+  img("field_wide", 1520, 682, 340, 52, el.sett);
+  el.stopPIn = input(1544, 682, 300, 52, "0.00", (e) => { S.auto.stopProfit = Math.max(0, num(e.value, 0)); applyUI(); }, el.sett);
+  txt("STOP ON DROP", 1520 + CAPX, 758, 16, MUTED, el.sett, true);
+  img("field_wide", 1520, 770, 340, 52, el.sett);
+  el.stopLIn = input(1544, 770, 300, 52, "0.00", (e) => { S.auto.stopLoss = Math.max(0, num(e.value, 0)); applyUI(); }, el.sett);
+  el.aStart = sbtn("btn_bet", 1520 - FX9.btn_bet.out[1], 490 - FX9.btn_bet.out[0], M.btn_bet.w, M.btn_bet.h, "START AUTOPLAY", 30, () => toggleAuto(), A);
+  // settings open: a narrower START (9-slice keeps the ring) with the dice beside it
+  el.aStart2 = sbtn("btn_bet", 1520, 856, 224, 86, "START AUTOPLAY", 22, () => toggleAuto(), A, 26);
+  el.aDice = sbtn("btn_dice", M.btn_dice.x, M.btn_dice.y, M.btn_dice.w, M.btn_dice.h, "", 0, () => randomPicks(), A);
+  // where start + dice go with the settings closed / open
+  el.autoPos = (open) => {
+    const bh = 86, ds = open ? 86 : M.btn_dice.w;   // bh: the BET button itself (sprite = + ring)
+    el.aStart.g.style.display = open ? "none" : ""; el.aStart2.g.style.display = open ? "" : "none";
+    el.aStart.g.style.top = (490 - FX9.btn_bet.out[0]) + "px";
+    const dx = open ? 1860 - ds : 1690 - ds / 2, dy = open ? 856 + bh / 2 - ds / 2 : 490 + bh + 22;
+    Object.assign(el.aDice.g.style, { top: dy + "px", left: dx + "px", width: ds + "px", height: ds + "px" });
+    el.aDice.face.style.width = el.aDice.face.style.height = el.aDice.style.width = el.aDice.style.height = ds + "px";
+  };
+}
+function sideButtons(P, hx, hy, tx, ty, k) {
+  el.heads = sbtn("btn_heads", hx, hy, M.btn_heads.w * k, M.btn_heads.h * k, "", 0, () => flip("heads"), P);
+  el.tails = sbtn("btn_tails", tx, ty, M.btn_tails.w * k, M.btn_tails.h * k, "", 0, () => flip("tails"), P);
+}
+function winLossRow(cap, y, key, o) {
+  txt(cap, o.x + CAPX, y - o.cap - 1, o.cap, MUTED, el.sett, true);
+  const fx = o.x, fw = o.w - o.rw - o.gap;   // artist: plate first, RESET after it
+  const f = nine("field_wide", fx, y, fw, o.h, 20, el.sett);
+  const r = sbtn("btn_small", o.x + fw + o.gap, y, o.rw, o.h, "RESET", o.txt + 1, () => { if (!S.auto.running) { S.auto[key].reset = true; applyUI(); } }, el.sett, 16);
+  const c = txt("INCREASE BY:", fx + 14, y + o.h / 2, o.txt, MUTED, el.sett, true);
+  // the value is right-aligned and ends just before the % sign
+  const i = input(fx + fw * 0.45, y, fw * 0.55 - 20 - o.val * 0.75, o.h, "0", (e) => { S.auto[key].pct = Math.max(0, num(e.value, 0)); S.auto[key].reset = S.auto[key].pct === 0; applyUI(); }, el.sett, o.val);
+  i.style.textAlign = "right";
+  i.addEventListener("focus", () => { if (!S.auto.running) { S.auto[key].reset = false; applyUI(); } });
+  const pc = txt("%", fx + fw - 20, y + o.h / 2, o.val - 2, MUTED, el.sett);
+  return { reset: r, inc: [f, c, pc], input: i };
+}
+
+// ---------- panel: mobile (assembled from the desktop art) ----------
+function panelMobile() {
+  const pnl = div("abs", 30, 970, 1020, 930); pnl.style.background = C.panel; pnl.style.borderRadius = "20px";
+  nine("tabs_base", 50, 990, 980, 84, 28);
+  el.tabOff = nine("tab_inactive", 544, 998, 478, 68); el.tab = nine("tab_active", 58, 998, 478, 68);
+  el.tabPos = { manual: [58, 478], auto: [544, 478] };
+  txt("MANUAL", 297, 1032, 28); txt("AUTO", 783, 1032, 28);
+  hit(58, 998, 478, 68, () => setMode("manual")); hit(544, 998, 478, 68, () => setMode("auto"));
+
+  const P = el.man = div("abs", 0, 0, 1080, 1920);
+  txt("POINTS", 50 + CAPX, 1118, 22, MUTED, P, true);
+  nine("field", 50, 1138, 700, 90, 20, P);
+  el.betIn = input(80, 1138, 640, 90, money(S.bet), (e) => setBet(num(e.value, S.bet)), P, 36);
+  el.half = sbtn("btn_small", 760, 1138, 130, 90, "1/2", 30, () => setBet(S.bet / 2), P, 18);
+  el.dbl = sbtn("btn_small", 900, 1138, 130, 90, "2x", 32, () => setBet(S.bet * 2), P, 18);
+  el.profCap = txt("POINTS ON WIN (1.00x)", 50 + CAPX, 1262, 22, MUTED, P, true);
+  nine("field_wide", 50, 1282, 980, 90, 20, P);
+  el.profVal = txt("0.00", 80, 1327, 36, "#fff", P, true);
+  // heads / tails / dice in one row; the side buttons keep their proportions (their icons must not stretch)
+  const k = 1.6, bw = M.btn_heads.w * k, ds = M.btn_heads.h * k, x0 = 540 - (bw * 2 + ds + 40) / 2;
+  sideButtons(P, x0, 1410, x0 + bw + 20, 1410, k);
+  el.dice = sbtn("btn_dice", x0 + bw * 2 + 40, 1410, ds, ds, "", 0, () => flip(rnd()), P);
+  el.bet = nine("btn_bet", 50, 1570, 980, 150, 26, P);
+  el.betCx = 540; el.betCy = 1645;
+  el.betLbl = txt("PLAY", 540, 1645, 52, "#fff", P);
+  el.betSub = txt("", 540, 1680, 26, "#fff", P);
+  el.betHit = hit(50, 1570, 980, 150, () => mainButton(), P);
+
+  const A = el.aut = div("abs", 0, 0, 1080, 1920);
+  txt("POINTS", 50 + CAPX, 1118, 22, MUTED, A, true);
+  nine("field", 50, 1138, 700, 90, 20, A);
+  el.aBetIn = input(80, 1138, 640, 90, money(S.bet), (e) => setBet(num(e.value, S.bet)), A, 36);
+  el.aHalf = sbtn("btn_small", 760, 1138, 130, 90, "1/2", 30, () => setBet(S.bet / 2), A, 18);
+  el.aDbl = sbtn("btn_small", 900, 1138, 130, 90, "2x", 32, () => setBet(S.bet * 2), A, 18);
+  txt("FLIPS PER ROUND", 50 + CAPX, 1262, 22, MUTED, A, true);
+  nine("field_wide", 50, 1282, 475, 90, 20, A);
+  el.flipsSel = select(50, 1282, 475, 90, A, 36);
+  txt("NUMBER OF ROUNDS", 555 + CAPX, 1262, 22, MUTED, A, true);
+  nine("field_wide", 555, 1282, 475, 90, 20, A);
+  el.betsIn = input(585, 1282, 360, 90, "0", (e) => setBets(num(e.value, 0)), A, 36);
+  txt("∞", 995, 1327, 40, MUTED, A);
+  // "Settings" opens a window over the panel (artist, 2026-10-12)
+  const sr = sbtn("field_wide", 50, 1400, 980, 84, "", 0, () => { if (!S.auto.running) { S.auto.settings = true; applyUI(); } }, A, 20);
+  txt("SETTINGS", 30, 42, 28, "#fff", sr.g, true); txt("›", 945, 40, 44, MUTED, sr.g);
+  el.setRow = sr;
+  el.aStart = sbtn("btn_bet", 50, 1520, 820, 150, "START AUTOPLAY", 46, () => toggleAuto(), A, 26);
+  el.aDice = sbtn("btn_dice", 890, 1525, 140, 140, "", 0, () => randomPicks(), A);
+  el.autoPos = () => {};
+
+  const W = el.sett = div("sheet", 30, 970, 1020, 930, A);
+  W.style.background = C.panel; W.style.border = "3px solid " + C.btn;
+  txt("SETTINGS", 50, 52, 30, "#fff", W, true);
+  const close = sbtn("btn_small", 920, 18, 70, 70, "✕", 30, () => { S.auto.settings = false; applyUI(); }, W, 18);
+  const o = { x: 20, rw: 170, gap: 10, w: 980, h: 90, cap: 22, txt: 22, val: 34, cx: 510 };
+  el.onWin = winLossRow("ON WIN", 150, "onWin", o);
+  el.onLoss = winLossRow("ON MISS", 300, "onLoss", o);
+  txt("STOP ON GAIN", 20 + CAPX, 427, 22, MUTED, W, true);
+  nine("field_wide", 20, 450, 980, 90, 20, W);
+  el.stopPIn = input(50, 450, 900, 90, "0.00", (e) => { S.auto.stopProfit = Math.max(0, num(e.value, 0)); applyUI(); }, W, 34);
+  txt("STOP ON DROP", 20 + CAPX, 577, 22, MUTED, W, true);
+  nine("field_wide", 20, 600, 980, 90, 20, W);
+  el.stopLIn = input(50, 600, 900, 90, "0.00", (e) => { S.auto.stopLoss = Math.max(0, num(e.value, 0)); applyUI(); }, W, 34);
+  sbtn("btn_bet", 20, 740, 980, 120, "DONE", 40, () => { S.auto.settings = false; applyUI(); }, W, 26);
+}
+
+// ---------- popups / toast ----------
+let toastT = null, popT = null;
+function toast(m) { el.toast.textContent = m; el.toast.style.display = "block"; clearTimeout(toastT); toastT = setTimeout(() => (el.toast.style.display = "none"), 1600); }
+function popup(win, top, bot, cx, cy, ms) {
+  el.popup.style.left = (cx - 190) + "px"; el.popup.style.top = (cy - 110) + "px";
+  el.popTop.textContent = top; el.popTop.style.color = win ? WIN : "#fff"; el.popTop.style.fontSize = win ? "64px" : "54px";
+  el.popBot.textContent = bot; el.popBot.style.color = win ? "#fff" : LOSE;
+  el.popup.classList.add("show"); clearTimeout(popT);
+  if (ms) popT = setTimeout(() => el.popup.classList.remove("show"), ms);
+}
+const hidePopup = () => { clearTimeout(popT); el.popup && el.popup.classList.remove("show"); };
+
+// =====================================================================================================
+// state -> UI
+// =====================================================================================================
+function setBet(v) {
+  if (S.round || S.auto.running) return;
+  __sfx("play", "U5");
+  S.betAdjusted = true;
+  S.bet = Math.floor(Math.min(MAX_BET, Math.max(MIN_BET, Number(v) || MIN_BET))); S.auto.base = S.bet; applyUI();
+}
+function setFlips(v) {
+  if (S.auto.running) return;
+  __sfx("play", "U6");
+  const n = Math.min(MAX_FLIPS, Math.max(1, Math.round(v))), p = S.auto.picks;
+  S.auto.flips = n; S.auto.results = null;
+  while (p.length < n) p.push(rnd()); p.length = n;
+  buildCards(); applyUI();
+}
+function setBets(v) { if (S.auto.running) return; S.auto.bets = Math.max(0, Math.round(v)); applyUI(); }
+function randomPicks() { if (S.auto.running) return; __sfx("play", "F4"); S.auto.picks = S.auto.picks.map(rnd); S.auto.results = null; resetCards(); }
+function setMode(m) {
+  if (m === S.mode) return;
+  if (S.round || S.busy || S.auto.running) { toast("Finish the round first"); return; }
+  __sfx("play", "U6");
+  S.mode = m; hidePopup(); showMode();
+}
+function showMode() {
+  const auto = S.mode === "auto";
+  const place = (e, k, mode) => {   // img sprites carry their glow margins, 9-slices draw them as outset
+    const [tx, tw] = el.tabPos[mode], m = MG[k];
+    e.style.left = (tx - m[3]) + "px"; e.style.width = (tw + m[1] + m[3]) + "px";
+  };
+  place(el.tab, "tab_active", S.mode); place(el.tabOff, "tab_inactive", S.mode === "manual" ? "auto" : "manual");
+  if (el.tabLbl) for (const m in el.tabLbl) el.tabLbl[m].style.color = m === S.mode ? el.tabCol.on : el.tabCol.off;
+  el.man.style.display = auto ? "none" : ""; el.aut.style.display = auto ? "" : "none";
+  el.coin.style.display = auto ? "none" : ""; el.cards.style.display = auto ? "" : "none";
+  el.hist.style.display = auto ? "none" : ""; el.abar.style.display = auto ? "" : "none";
+  if (auto) buildCards();
+  applyUI();
+}
+function applyUI() {
+  el.balTxt.textContent = money(S.bal) + " PTS";
+  for (const i of [el.betIn, el.aBetIn]) if (document.activeElement !== i) i.value = money(S.bet);
+  const r = S.round, inRound = !!r, a = S.auto, ar = a.running;
+  // manual
+  el.betIn.disabled = inRound;
+  for (const b of [el.half, el.dbl]) b.g.classList.toggle("off", inRound), b.classList.toggle("off", inRound);
+  const n = r ? r.n : 0;
+  el.profCap.textContent = "POINTS ON WIN (" + multTxt(n) + ")";
+  el.profVal.textContent = money(r ? S.bet * mult(n) - S.bet : 0);
+  for (const b of [el.heads, el.tails, el.dice]) { b.g.classList.toggle("off", S.busy); b.classList.toggle("off", S.busy); }
+  const big = L.name === "mobile";
+  if (!inRound) { el.betLbl.textContent = "PLAY"; el.betSub.textContent = ""; el.betLbl.style.top = el.betCy + "px"; }
+  else {
+    el.betLbl.textContent = "COLLECT"; el.betLbl.style.top = (el.betCy - (big ? 16 : 10)) + "px";
+    el.betSub.style.top = (el.betCy + (big ? 30 : 20)) + "px";
+    el.betSub.textContent = n ? money(S.bet * mult(n)) + " PTS" : "pick a side";
+  }
+  const cashOff = S.busy || (inRound && n === 0);
+  el.bet.classList.toggle("off", cashOff); el.betHit.classList.toggle("off", cashOff);
+  // auto
+  el.aBetIn.disabled = ar; el.flipsSel.disabled = ar; el.betsIn.disabled = ar;
+  for (const b of [el.aHalf, el.aDbl, el.aDice]) { b.g.classList.toggle("off", ar); b.classList.toggle("off", ar); }
+  el.flipsSel.value = a.flips;
+  if (document.activeElement !== el.betsIn) el.betsIn.value = ar && a.bets ? a.left : a.bets;
+  if (el.sw) { el.sw.style.background = a.settings ? "#19b394" : C.field; el.knob.style.left = (a.settings ? 23 : 3) + "px"; el.sw.classList.toggle("off", ar); }
+  if (el.setRow) { el.setRow.g.classList.toggle("off", ar); el.setRow.classList.toggle("off", ar); }
+  el.sett.style.display = a.settings ? "" : "none";
+  el.autoPos(a.settings);
+  for (const [row, key] of [[el.onWin, "onWin"], [el.onLoss, "onLoss"]]) {
+    const st = a[key];
+    row.reset.g.style.opacity = st.reset ? 1 : 0.45;
+    for (const x of row.inc) x.style.opacity = st.reset ? 0.45 : 1;
+    row.input.disabled = ar; row.reset.classList.toggle("off", ar);
+    if (document.activeElement !== row.input) row.input.value = st.pct;
+  }
+  el.stopPIn.disabled = ar; el.stopLIn.disabled = ar;
+  el.aStart.l.textContent = ar ? (a.stopReq ? "STOPPING..." : "STOP AUTOPLAY") : "START AUTOPLAY";
+  if (el.aStart2) el.aStart2.l.textContent = el.aStart.l.textContent;
+  el.pwCap.textContent = "POINTS ON WIN (" + multTxt(a.flips) + ")";
+  el.pwVal.textContent = money(S.bet * (mult(a.flips) - 1));
+  el.wcVal.textContent = (100 / Math.pow(2, a.flips)).toFixed(4) + " %";
+  // history
+  const h = r ? r.hist : S.lastHist;
+  el.slots.forEach((s, i) => {
+    const v = h.length > el.slots.length ? h[h.length - el.slots.length + i] : h[i];   // phone: the last 14
+    s.heads.style.display = v === "heads" ? "" : "none"; s.tails.style.display = v === "tails" ? "" : "none";
+  });
+}
+
+// =====================================================================================================
+// manual round
+// =====================================================================================================
+function startRound(onReady) {
+  if (S.busy) return;
+  if (!__bridge()) { toast("Not connected"); return; }
+  if (!S.balLoaded && S.bal <= 0) { toast("Syncing balance..."); return; }
+  if (S.bet > S.bal) { toast("Not enough points"); return; }
+  hidePopup();
+  S.busy = true; applyUI();
+  const amount = Math.floor(S.bet);
+  __bridge().api("/api/games/rsg-coinflip/start", "POST", { betAmount: amount }).then((data) => {
+    S.busy = false;
+    if (typeof data.balance === "number") S.bal = data.balance;
+    S.round = { roundId: data.roundId, bet: Number(data.betAmount) || amount, n: 0, hist: [] };
+    S.lastHist = [];
+    applyUI();
+    if (typeof onReady === "function") onReady(true);
+  }).catch((err) => {
+    S.busy = false;
+    toast((err && err.message) || "Could not start");
+    applyUI();
+    if (typeof onReady === "function") onReady(false);
+  });
+}
+function mainButton() {
+  if (S.busy) return;
+  if (!S.round) __sfx("play", "U4"); else if (S.round.n > 0) __sfx("play", "U8");
+  if (!S.round) startRound();
+  else if (S.round.n > 0) cashout();
+}
+function flip(side) {
+  if (S.busy || S.mode !== "manual") return;
+  if (!__bridge()) { toast("Not connected"); return; }
+  if (!S.round) {
+    startRound((ok) => { if (ok) flip(side); });
+    return;
+  }
+  __sfx("play", "F4");
+  S.busy = true; applyUI();
+  const r = S.round;
+  __bridge().api("/api/games/rsg-coinflip/flip", "POST", { roundId: r.roundId, side }).then((data) => {
+    const res = data.result === "tails" ? "tails" : "heads";
+    spinCoin(res, () => {
+      S.busy = false;
+      if (typeof data.balance === "number") S.bal = data.balance;
+      r.hist.push(res);
+      if (data.won) {
+        r.n = Number(data.streak) || (r.n + 1);
+        if (data.autoCashout) {
+          const win = Number(data.winAmount) || 0;
+          __sfx("play", "U2");
+          S.lastHist = r.hist; S.round = null;
+          popup(true, multTxt(r.n), money(win) + " PTS", L.coin[0], L.coin[1], 0);
+        }
+        applyUI();
+      } else {
+        S.lastHist = r.hist; S.round = null;
+        __sfx("play", "U3");
+        popup(false, "YOU LOSE", "-" + money(r.bet || S.bet) + " PTS", L.coin[0], L.coin[1], 1800);
+        applyUI();
+      }
+    });
+  }).catch((err) => {
+    S.busy = false;
+    toast((err && err.message) || "Flip failed");
+    applyUI();
+  });
+}
+function cashout() {
+  const r = S.round; if (!r || !r.n || S.busy || !__bridge()) return;
+  S.busy = true; applyUI();
+  __bridge().api("/api/games/rsg-coinflip/cashout", "POST", {}).then((data) => {
+    S.busy = false;
+    if (typeof data.balance === "number") S.bal = data.balance;
+    const win = Number(data.winAmount) || 0;
+    const m = Number(data.multiplier) || mult(r.n);
+    __sfx("play", r.n >= MAX_FLIPS || m >= 10 ? "U2" : "U1");
+    S.lastHist = r.hist; S.round = null;
+    popup(true, (Math.round(m * 100) / 100).toFixed(2) + "x", money(win) + " PTS", L.coin[0], L.coin[1], 0);
+    applyUI();
+  }).catch((err) => {
+    S.busy = false;
+    toast((err && err.message) || "Cashout failed");
+    applyUI();
+  });
+}
+
+// =====================================================================================================
+// auto (Stake Flip): the table holds your picks; click a coin to turn it, the dice re-deals the table.
+// Each round flips every coin; the round wins only if all of them land on the picked side.
+// =====================================================================================================
+const CELL = 300;   // the win / lose ring is wider than the coin: keep the rings apart
+function rowsFor(n) {
+  if (n <= 3) return [n];
+  if (n <= 8) return [Math.ceil(n / 2), Math.floor(n / 2)];
+  if (n === 9) return [3, 3, 3];
+  if (n === 10) return [3, 4, 3];
+  const k = n <= 15 ? 3 : 4, base = Math.floor(n / k), rows = new Array(k).fill(base);
+  for (let i = 0, left = n - base * k; left > 0; i++, left--) rows[Math.floor(k / 2) + (i % 2 ? -Math.ceil(i / 2) : Math.ceil(i / 2))] += 1;
+  return rows;
+}
+const at = (key, parent) => { const b = M[key]; return img(key, b.x - ACX, b.y - ACY, b.w, b.h, parent); };
+function buildCards() {
+  el.cards.innerHTML = ""; el.items = [];
+  const F = L.field, n = S.auto.flips, rows = rowsFor(n), maxRow = Math.max(...rows);
+  const s = Math.min(1, F.w / (maxRow * CELL), F.h / (rows.length * CELL)), step = CELL * s;
+  const y0 = F.cy - ((rows.length - 1) * step) / 2;
+  let i = 0;
+  rows.forEach((cnt, r) => {
+    const x0 = F.cx - ((cnt - 1) * step) / 2;
+    for (let k = 0; k < cnt; k++, i++) {
+      const it = div("aitem", x0 + k * step, y0 + r * step, 0, 0, el.cards);
+      it.style.transform = "scale(" + s + ")";
+      // layer order as in the PSD, bottom to top: result icon - the coin's shadow / glow - win / lose ring +
+      // number badge - coin body (the coin covers the ring, the ring only shows around it)
+      const res = { heads: at("auto_res_heads", it), tails: at("auto_res_tails", it) };
+      const fx = { heads: at("auto_fx_heads", it), tails: at("auto_fx_tails", it) };
+      const glow = { win: at("auto_glow_win", it), lose: at("auto_glow_lose", it) };
+      const bd = M.auto_badge; at("auto_badge", it);
+      txt(String(i + 1), bd.x - ACX + 55, bd.y - ACY + 20.5, 20, "#fff", it);   // where the "1" sits in the PSD badge
+      const body = { heads: at("auto_coin_heads", it), tails: at("auto_coin_tails", it) };
+      res.heads.classList.add("pop"); res.tails.classList.add("pop");
+      const dd = D.auto_coin_heads.w, hc = div("hitc", -dd / 2, -dd / 2, dd, dd, it);
+      hoverZoom(hc, it, s, () => !S.auto.running);
+      const idx = i;
+      onTap(hc, () => {
+        if (S.auto.running) return;
+        __sfx("play", "F4");
+        S.auto.picks[idx] = S.auto.picks[idx] === "heads" ? "tails" : "heads"; S.auto.results = null; resetCards();
+      });
+      el.items.push({ it, body, glow, fx, res });
+    }
+  });
+  resetCards();
+}
+function showItem(i, result) {
+  const o = el.items[i], p = S.auto.picks[i];
+  for (const side of ["heads", "tails"]) {
+    o.body[side].style.display = p === side ? "" : "none"; o.fx[side].style.display = p === side ? "" : "none";
+    const on = result === side; o.res[side].style.display = on ? "" : "none";
+    if (on) setTimeout(() => o.res[side].classList.add("in"), 20); else o.res[side].classList.remove("in");
+  }
+  o.glow.win.style.display = result && result === p ? "" : "none";
+  o.glow.lose.style.display = result && result !== p ? "" : "none";
+}
+// the last round's results stay on the table until something changes (also across a screen switch)
+function resetCards() {
+  const a = S.auto;
+  el.items.forEach((o, i) => { o.it.classList.toggle("dim", !!a.results && a.miss >= 0 && i !== a.miss); showItem(i, a.results ? a.results[i] : undefined); });
+}
+function toggleAuto() {
+  const a = S.auto;
+  if (a.running) { if (a.inRound) { a.stopReq = true; applyUI(); } else stopAuto(); return; }   // never stop mid-round
+  __sfx("play", "U7");
+  a.running = true; a.stopReq = false; a.base = S.bet; a.profit = 0; a.left = a.bets; a.settings = false;
+  applyUI(); autoRound();
+}
+function stopAuto(msg) {
+  const a = S.auto; a.running = false; a.stopReq = false; clearTimeout(a.timer); S.bet = a.base;
+  if (msg) toast(msg);
+  applyUI();
+}
+function autoRound() {
+  const a = S.auto; if (!a.running) return;
+  if (a.stopReq) { stopAuto(); return; }
+  if (!__bridge()) { stopAuto("Not connected"); return; }
+  if (!S.balLoaded && S.bal <= 0) { stopAuto("Syncing balance..."); return; }
+  if (S.bet > S.bal) { stopAuto("Not enough points"); return; }
+  hidePopup(); a.results = null; a.miss = -1; resetCards(); a.inRound = true; applyUI();
+  const n = a.flips, bet = Math.floor(S.bet), picks = a.picks.slice(0, n);
+  __bridge().api("/api/games/rsg-coinflip/auto-round", "POST", { betAmount: bet, picks }).then((data) => {
+    const results = Array.isArray(data.results) ? data.results : [];
+    const shown = [];
+    let i = 0;
+    const reveal = () => {
+      shown.push(results[i]); a.results = shown.concat(new Array(Math.max(0, n - shown.length)).fill(undefined));
+      if (el.items[i]) showItem(i, results[i]);
+      __sfx("play", "F3");
+      i++;
+      if (i < n && i < results.length) a.timer = setTimeout(reveal, 180);
+      else a.timer = setTimeout(() => finishAuto(results, data, bet), 380);
+    };
+    a.timer = setTimeout(reveal, 200);
+  }).catch((err) => {
+    a.inRound = false;
+    stopAuto((err && err.message) || "Autoplay error");
+  });
+}
+function finishAuto(results, data, bet) {
+  const a = S.auto; a.inRound = false; a.results = results;
+  if (data && typeof data.balance === "number") S.bal = data.balance;
+  a.miss = results.findIndex((r, k) => r !== a.picks[k]);
+  const won = Boolean(data && data.won);
+  if (won) {
+    const win = Number(data.winAmount) || 0;
+    const m = Number(data.multiplier) || mult(a.flips);
+    a.profit += win - bet;
+    popup(true, (Math.round(m * 100) / 100).toFixed(2) + "x", money(win) + " PTS", L.field.cx, L.field.cy, 1000);
+  } else a.profit -= bet;
+  __sfx("play", !won ? "U3" : mult(a.flips) >= 10 ? "U2" : "U1");
+  resetCards();
+  const rule = won ? a.onWin : a.onLoss;
+  S.bet = rule.reset ? a.base : Math.min(MAX_BET, Math.floor(bet * (1 + rule.pct / 100)));
+  if (a.bets) a.left--;
+  applyUI();
+  if (a.stopProfit && a.profit >= a.stopProfit) return stopAuto("Stop on gain: +" + money(a.profit));
+  if (a.stopLoss && -a.profit >= a.stopLoss) return stopAuto("Stop on drop: " + money(a.profit));
+  if (a.bets && a.left <= 0) return stopAuto("Autoplay finished: " + (a.profit >= 0 ? "+" : "") + money(a.profit));
+  if (a.stopReq) return stopAuto();
+  a.timer = setTimeout(autoRound, won ? 1300 : 900);
+}
+
+// =====================================================================================================
+// screen choice, keyboard, fit
+// =====================================================================================================
+const pickScreen = () => (S.screen !== "auto" ? S.screen : innerHeight > innerWidth ? "mobile" : "desktop");
+function fit() {
+  if (!innerWidth || !innerHeight || !L) return;   // hidden pane / minimised window
+  const want = pickScreen();
+  if (want !== L.name && !S.busy && !S.auto.inRound) { build(want); return; }
+  const sx = innerWidth / L.W, sy = innerHeight / L.H;
+  stage.style.transform = "scale(" + sx + "," + sy + ")";
+  stage.style.marginRight = "0px"; stage.style.marginBottom = "0px";
+}
+function setScreen(s) {
+  S.screen = s; location.hash = s === "auto" ? "" : s;
+  document.querySelectorAll("#screens button").forEach((b) => b.classList.toggle("on", b.dataset.s === s));
+  if (!S.busy && !S.auto.inRound) build(pickScreen());
+}
+document.querySelectorAll("#screens button").forEach((b) => b.addEventListener("click", () => setScreen(b.dataset.s)));
+document.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.code === "Space") { e.preventDefault(); S.mode === "manual" ? mainButton() : toggleAuto(); }
+  if (S.mode === "manual" && e.key.toLowerCase() === "h") flip("heads");
+  if (S.mode === "manual" && e.key.toLowerCase() === "t") flip("tails");
+});
+addEventListener("resize", fit); new ResizeObserver(fit).observe(document.documentElement);
+const h0 = location.hash.slice(1);
+S.screen = h0 === "desktop" || h0 === "mobile" ? h0 : "auto";
+document.querySelectorAll("#screens button").forEach((b) => b.classList.toggle("on", b.dataset.s === S.screen));
+build(pickScreen());
+{ // review links: ?mode=auto&settings=1 opens that state directly
+  const q = new URLSearchParams(location.search);
+  if (q.get("mode") === "auto") setMode("auto");
+  if (q.get("settings") === "1") { S.auto.settings = true; applyUI(); }
+}
+document.fonts?.ready.then(() => applyUI());
+(async () => {
+  const b = __bridge();
+  if (!b) return;
+  const loadSession = () => b.api("/api/games/rsg-coinflip/session", "GET").then((d) => {
+    if (d && typeof d.balance === "number") { S.bal = d.balance; S.balLoaded = true; }
+    if (d && d.activeRound) {
+      S.round = { roundId: d.activeRound.roundId, bet: d.activeRound.betAmount, n: d.activeRound.streak || 0, hist: d.activeRound.hist || [] };
+      S.bet = d.activeRound.betAmount;
+      S.betAdjusted = true;
+    } else {
+      syncDefaultBet();
+    }
+    applyUI();
+  }).catch(() => {});
+  b.onBalance((val) => { S.bal = val; S.balLoaded = true; syncDefaultBet(); applyUI(); });
+  if (b.onAuth) b.onAuth(() => loadSession());
+  await b.ready();
+  if (b.isBalanceReady()) { S.bal = b.getBalance(); S.balLoaded = true; syncDefaultBet(); applyUI(); }
+  loadSession();
+})();
+</script>
+</body>
+</html>
