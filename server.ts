@@ -7574,10 +7574,11 @@ async function startServer() {
   // ========================================================================
   // SERVER-AUTHORITATIVE RSG MINI GAMES (CRASH / COINFLIP / KENO) — 94% RTP
   // ========================================================================
-  const CRASH_WAIT_MS = 6500;
+  const CRASH_WAIT_MS = 15000;
   const CRASH_LAUNCH_MS = 1300;
   const CRASH_AFTER_MS = 3200;
   const CRASH_HISTORY_LIMIT = 20;
+  const inFlightCrashActions = new Set<number>();
 
   interface RsgCrashBet {
     betId: string;
@@ -7646,20 +7647,20 @@ async function startServer() {
       if (b.status === 'cancelled') continue;
       if (b.roundId === curRoundId) {
         roundBets.push(getPublicCrashBet(b));
-      }
-      if (
-        viewerUserId &&
-        b.userId === viewerUserId &&
-        (b.roundId === curRoundId || b.roundId === curRoundId + 1)
-      ) {
-        myBets.push({ ...getPublicCrashBet(b), autoTargetMult: b.autoTargetMult });
+        if (viewerUserId && b.userId === viewerUserId) {
+          myBets.push({ ...getPublicCrashBet(b), autoTargetMult: b.autoTargetMult });
+        }
       }
     }
+    const myRoundBet = myBets.length > 0 ? myBets[0] : null;
     roundBets.sort((a, b) => b.betAmount - a.betAmount || b.createdAt - a.createdAt);
     return {
       roundId: globalCrashState.roundId,
       phase: globalCrashState.phase,
       serverTime: now,
+      waitMs: CRASH_WAIT_MS,
+      launchMs: CRASH_LAUNCH_MS,
+      afterMs: CRASH_AFTER_MS,
       phaseStartedAt: globalCrashState.phaseStartedAt,
       phaseEndsAt: globalCrashState.phaseEndsAt,
       flightStartedAt: globalCrashState.flightStartedAt,
@@ -7671,7 +7672,7 @@ async function startServer() {
       history: rsgCrashHistory.slice(-CRASH_HISTORY_LIMIT),
       bets: roundBets.slice(0, 30),
       totalBetsCount: roundBets.length,
-      ...(viewerUserId ? { myBets } : {}),
+      ...(viewerUserId ? { myBets, myRoundBet, hasBetThisRound: Boolean(myRoundBet) } : {}),
     };
   };
 
@@ -7883,34 +7884,42 @@ async function startServer() {
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
     if (!enforceGameRateLimit(res, uid, 'rsg-crash')) return;
-    pruneRsgSessions();
-    const policy = getRegisteredGamePolicy('rsg-crash')!;
-    const check = isValidGameBetAmount(policy, req.body?.betAmount);
-    if (!check.valid) return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
-    const panelId = Number(req.body?.panelId) === 2 ? 2 : 1;
-    const targetRoundId = globalCrashState.phase === 'wait' ? globalCrashState.roundId : globalCrashState.roundId + 1;
-    const rawAuto = Number(req.body?.autoTargetMult);
-    const autoTargetMult = Number.isFinite(rawAuto) && rawAuto >= 1.05 && rawAuto <= RSG_CRASH_MAX_MULT
-      ? Math.round(rawAuto * 100) / 100
-      : null;
-
-    // Prevent duplicate live bet on the same panel for the same round
-    for (const existing of rsgCrashBets.values()) {
-      if (
-        existing.userId === uid &&
-        existing.panelId === panelId &&
-        existing.roundId === targetRoundId &&
-        (existing.status === 'queued' || existing.status === 'active')
-      ) {
-        return res.status(409).json({ error: "يوجد رهان مسجل بالفعل على هذه اللوحة" });
-      }
+    if (inFlightCrashActions.has(uid)) {
+      return res.status(409).json({ error: "جاري معالجة طلبك السابق، انتظر لحظة" });
     }
-    const betId = `cr_${uid}_${panelId}_${targetRoundId}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
-    const userObj = idx !== -1 ? registeredUsersStore[idx].user : caller;
-    const userName = String(userObj?.name || caller?.name || 'لاعب').slice(0, 32);
-    const userAvatar = String(userObj?.avatar || caller?.avatar || '').slice(0, 500);
+    inFlightCrashActions.add(uid);
     try {
+      pruneRsgSessions();
+      const now = Date.now();
+      // Strict betting window check: allow bets ONLY during the 15s wait phase (no next-round queuing)
+      if (globalCrashState.phase !== 'wait' || now >= globalCrashState.phaseEndsAt) {
+        return res.status(409).json({ error: "انتهت مهلة الرهان لهذه الجولة، انتظر الجولة القادمة" });
+      }
+      const policy = getRegisteredGamePolicy('rsg-crash')!;
+      const check = isValidGameBetAmount(policy, req.body?.betAmount);
+      if (!check.valid) return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
+      const panelId = Number(req.body?.panelId) === 2 ? 2 : 1;
+      const targetRoundId = globalCrashState.roundId;
+      const rawAuto = Number(req.body?.autoTargetMult);
+      const autoTargetMult = Number.isFinite(rawAuto) && rawAuto >= 1.05 && rawAuto <= RSG_CRASH_MAX_MULT
+        ? Math.round(rawAuto * 100) / 100
+        : null;
+
+      // Strict 1-bet-per-round rule across BOTH panels (including queued, active, cashed, and crashed)
+      for (const existing of rsgCrashBets.values()) {
+        if (
+          existing.userId === uid &&
+          existing.roundId === targetRoundId &&
+          existing.status !== 'cancelled'
+        ) {
+          return res.status(409).json({ error: "يمكنك وضع رهان واحد فقط في كل جولة" });
+        }
+      }
+      const betId = `cr_${uid}_${panelId}_${targetRoundId}_${now}_${crypto.randomBytes(3).toString('hex')}`;
+      const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+      const userObj = idx !== -1 ? registeredUsersStore[idx].user : caller;
+      const userName = String(userObj?.name || caller?.name || 'لاعب').slice(0, 32);
+      const userAvatar = String(userObj?.avatar || caller?.avatar || '').slice(0, 500);
       const tx = economyDb.executeAtomicGameOps({
         userId: uid,
         debitAmount: check.amount,
@@ -7923,7 +7932,7 @@ async function startServer() {
         endpoint: '/api/games/rsg-crash/bet',
         seedCoins: getUserSeedCoins(userObj),
         seedDiamonds: getUserSeedDiamonds(userObj),
-        meta: { betAmount: check.amount, panelId, roundId: targetRoundId },
+        meta: { betAmount: check.amount, panelId, roundId: targetRoundId, autoTargetMult },
       });
       const newBet: RsgCrashBet = {
         betId,
@@ -7937,7 +7946,7 @@ async function startServer() {
         status: 'queued',
         cashoutMult: null,
         winAmount: 0,
-        createdAt: Date.now(),
+        createdAt: now,
       };
       rsgCrashBets.set(betId, newBet);
       syncRsgUserWallet(uid, tx.wallet);
@@ -7946,15 +7955,18 @@ async function startServer() {
         status: "ok",
         betId,
         roundId: targetRoundId,
-        queuedForNext: targetRoundId > globalCrashState.roundId,
+        queuedForNext: false,
         panelId,
         betAmount: check.amount,
+        autoTargetMult,
         balance: tx.wallet.coins,
         walletVersion: tx.wallet.version,
         state: getPublicCrashState(uid),
       });
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر تسجيل رهان كراش");
+    } finally {
+      inFlightCrashActions.delete(uid);
     }
   });
 
@@ -7962,44 +7974,58 @@ async function startServer() {
     const caller = getVerifiedCaller(req);
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
+    if (!enforceGameRateLimit(res, uid, 'rsg-crash')) return;
+    if (inFlightCrashActions.has(uid)) {
+      return res.status(409).json({ error: "جاري معالجة طلبك السابق، انتظر لحظة" });
+    }
+    inFlightCrashActions.add(uid);
     const betId = String(req.body?.betId || '');
     const bet = rsgCrashBets.get(betId);
-    const canCancel =
-      bet &&
-      bet.userId === uid &&
-      bet.status === 'queued' &&
-      (bet.roundId > globalCrashState.roundId ||
-        (bet.roundId === globalCrashState.roundId && globalCrashState.phase === 'wait'));
-    if (!canCancel || !bet) {
-      return res.status(404).json({ error: "الرهان غير متاح للإلغاء" });
-    }
-    bet.status = 'cancelled';
-    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
     try {
-      const tx = economyDb.executeAtomicGameOps({
-        userId: uid,
-        debitAmount: 0,
-        creditAmount: bet.betAmount,
-        gameKey: 'rsg-crash',
-        debitReason: 'game_bet:rsg-crash',
-        creditReason: 'game_refund:rsg-crash',
-        refId: `${betId}:cancel`,
-        idempotencyKey: `${betId}:cancel`,
-        endpoint: '/api/games/rsg-crash/cancel',
-        seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
-        seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
-      });
-      syncRsgUserWallet(uid, tx.wallet);
-      broadcastCrashEvent('cancel', true);
-      return res.json({
-        status: "ok",
-        refunded: bet.betAmount,
-        balance: tx.wallet.coins,
-        walletVersion: tx.wallet.version,
-        state: getPublicCrashState(uid),
-      });
+      const now = Date.now();
+      const canCancel =
+        bet &&
+        bet.userId === uid &&
+        bet.status === 'queued' &&
+        bet.roundId === globalCrashState.roundId &&
+        globalCrashState.phase === 'wait' &&
+        now < globalCrashState.phaseEndsAt;
+      if (!canCancel || !bet) {
+        return res.status(409).json({ error: "لا يمكن إلغاء الرهان بعد إغلاق باب الرهانات" });
+      }
+      bet.status = 'cancelled';
+      const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+      try {
+        const tx = economyDb.executeAtomicGameOps({
+          userId: uid,
+          debitAmount: 0,
+          creditAmount: bet.betAmount,
+          gameKey: 'rsg-crash',
+          debitReason: 'game_bet:rsg-crash',
+          creditReason: 'game_refund:rsg-crash',
+          refId: `${betId}:cancel`,
+          idempotencyKey: `${betId}:cancel`,
+          endpoint: '/api/games/rsg-crash/cancel',
+          seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
+          seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
+        });
+        syncRsgUserWallet(uid, tx.wallet);
+        broadcastCrashEvent('cancel', true);
+        return res.json({
+          status: "ok",
+          refunded: bet.betAmount,
+          balance: tx.wallet.coins,
+          walletVersion: tx.wallet.version,
+          state: getPublicCrashState(uid),
+        });
+      } catch (err) {
+        bet.status = 'queued';
+        throw err;
+      }
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر إلغاء الرهان");
+    } finally {
+      inFlightCrashActions.delete(uid);
     }
   });
 
@@ -8032,44 +8058,63 @@ async function startServer() {
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
     if (!enforceGameRateLimit(res, uid, 'rsg-crash')) return;
-    const betId = String(req.body?.betId || '');
-    const bet = rsgCrashBets.get(betId);
-    if (!bet || bet.userId !== uid || bet.roundId !== globalCrashState.roundId || bet.status !== 'active' || globalCrashState.phase !== 'fly') {
-      const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
-      return res.json({
-        status: "ok",
-        crashed: globalCrashState.phase === 'crash' || bet?.status === 'crashed',
-        crashAt: globalCrashState.phase === 'crash' ? globalCrashState.crashAt : null,
-        winAmount: 0,
-        balance: wallet.coins,
-        walletVersion: wallet.version,
-        state: getPublicCrashState(uid),
-      });
+    if (inFlightCrashActions.has(uid)) {
+      return res.status(409).json({ error: "جاري معالجة السحب، انتظر لحظة" });
     }
-    const elapsed = Math.max(0, (Date.now() - globalCrashState.flightStartedAt) / 1000);
-    const liveMult = Math.min(RSG_CRASH_MAX_MULT, Math.exp(RSG_CRASH_GROWTH * elapsed));
-    const requestedAuto = Number(req.body?.autoTargetMult);
-    const multToCheck =
-      Number.isFinite(requestedAuto) && requestedAuto >= 1.05 && requestedAuto <= liveMult
-        ? requestedAuto
-        : liveMult;
-    const safeMult = Math.floor(multToCheck * 100) / 100;
-
-    if (safeMult >= globalCrashState.crashAt || liveMult >= globalCrashState.crashAt || globalCrashState.crashAt <= 1.0) {
-      settleGlobalCrashRound(globalCrashState.crashAt);
-      const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
-      return res.json({
-        status: "ok",
-        crashed: true,
-        crashAt: globalCrashState.crashAt,
-        winAmount: 0,
-        balance: wallet.coins,
-        walletVersion: wallet.version,
-        state: getPublicCrashState(uid),
-      });
-    }
-
+    inFlightCrashActions.add(uid);
     try {
+      const betId = String(req.body?.betId || '');
+      const bet = rsgCrashBets.get(betId);
+      // Explicit idempotent response if bet was already cashed out (manual or server auto-collect)
+      if (bet && bet.userId === uid && bet.roundId === globalCrashState.roundId && bet.status === 'cashed') {
+        const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+        return res.json({
+          status: "ok",
+          alreadyCashed: true,
+          crashed: false,
+          multiplier: bet.cashoutMult || 1,
+          winAmount: bet.winAmount,
+          profit: Math.max(0, bet.winAmount - bet.betAmount),
+          balance: wallet.coins,
+          walletVersion: wallet.version,
+          state: getPublicCrashState(uid),
+        });
+      }
+      if (!bet || bet.userId !== uid || bet.roundId !== globalCrashState.roundId || bet.status !== 'active' || globalCrashState.phase !== 'fly') {
+        const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+        return res.json({
+          status: "ok",
+          crashed: globalCrashState.phase === 'crash' || bet?.status === 'crashed',
+          crashAt: globalCrashState.phase === 'crash' ? globalCrashState.crashAt : null,
+          winAmount: 0,
+          balance: wallet.coins,
+          walletVersion: wallet.version,
+          state: getPublicCrashState(uid),
+        });
+      }
+      const elapsed = Math.max(0, (Date.now() - globalCrashState.flightStartedAt) / 1000);
+      const liveMult = Math.min(RSG_CRASH_MAX_MULT, Math.exp(RSG_CRASH_GROWTH * elapsed));
+      // Honor only the server-stored autoTargetMult (never an unverified client override)
+      const multToCheck =
+        bet.autoTargetMult && bet.autoTargetMult >= 1.05 && liveMult >= bet.autoTargetMult && bet.autoTargetMult < globalCrashState.crashAt
+          ? bet.autoTargetMult
+          : liveMult;
+      const safeMult = Math.floor(multToCheck * 100) / 100;
+
+      if (safeMult >= globalCrashState.crashAt || liveMult >= globalCrashState.crashAt || globalCrashState.crashAt <= 1.0) {
+        settleGlobalCrashRound(globalCrashState.crashAt);
+        const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
+        return res.json({
+          status: "ok",
+          crashed: true,
+          crashAt: globalCrashState.crashAt,
+          winAmount: 0,
+          balance: wallet.coins,
+          walletVersion: wallet.version,
+          state: getPublicCrashState(uid),
+        });
+      }
+
       const paid = executeCrashCashoutForBet(bet, safeMult);
       if (!paid.ok) {
         settleGlobalCrashRound(globalCrashState.crashAt);
@@ -8086,6 +8131,7 @@ async function startServer() {
       }
       return res.json({
         status: "ok",
+        alreadyCashed: false,
         crashed: false,
         multiplier: paid.multiplier,
         winAmount: paid.winAmount,
@@ -8096,6 +8142,8 @@ async function startServer() {
       });
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر سحب الأرباح");
+    } finally {
+      inFlightCrashActions.delete(uid);
     }
   });
 

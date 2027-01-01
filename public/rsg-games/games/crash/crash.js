@@ -259,8 +259,9 @@ function drawGraph(col) {
 }
 
 // ------------------------------------------------------------------ global game state
-const WAIT_SEC = 6.5, LAUNCH_SEC = 1.3, TOTAL_PREP_SEC = WAIT_SEC + LAUNCH_SEC;
-const REWIND = 1.5, AFTER = 3.0;
+let WAIT_SEC = 15, LAUNCH_SEC = 1.3, TOTAL_PREP_SEC = WAIT_SEC + LAUNCH_SEC;
+const REWIND = 1.5;
+let AFTER = 3.2;
 let GROWTH = 0.07, MAX_MULT = 40;
 const NCHIP = Object.keys(L).filter((k) => /^chip\d+$/.test(k)).length;
 let phase = "wait", pt = 0, mult = 1, history = [];
@@ -288,8 +289,23 @@ const syncDefaultBets = () => {
 let globalRoundId = 0, serverPhase = "wait", serverPhaseStartedAt = 0, serverPhaseEndsAt = 0;
 let serverRoundStartedAt = 0, serverClockOffsetMs = 0, lastServerStateAt = 0, stateSyncInFlight = false;
 let liveBets = [], totalBetsCount = 0;
-const myWonRounds = new Set(), serverPoppedBetIds = new Set(), serverAutoBetFiredRound = { 1: 0, 2: 0 };
+let myRoundBet = null; // Single non-cancelled bet for globalRoundId (queued | active | cashed | crashed)
+let serverAutoBetFiredRound = 0;
+let actionInFlight = false;
+const myWonRounds = new Set(), serverPoppedBetIds = new Set();
 const serverNow = () => Date.now() - serverClockOffsetMs;
+const getWaitRemainingSec = () => {
+  if (phase !== "wait") return 0;
+  if (serverPhaseEndsAt > 0) return Math.max(0, (serverPhaseEndsAt - serverNow()) / 1000);
+  return Math.max(0, WAIT_SEC - pt);
+};
+const hasBetThisRound = () => Boolean(
+  (myRoundBet && myRoundBet.roundId === globalRoundId && myRoundBet.status !== "cancelled") ||
+  panels.some((p) => p.state !== "idle" && p.betRoundId === globalRoundId)
+);
+const isBettingOpen = () => phase === "wait" && globalRoundId > 0 && getWaitRemainingSec() > 0.05;
+const canCancelPanel = (p) => p.state === "queued" && isBettingOpen() && p.betRoundId === globalRoundId && !p.busy && !actionInFlight;
+const canEditPanelControls = (p) => p.state === "idle" && !p.busy && !actionInFlight && !hasBetThisRound();
 
 function resetRocket() {
   ship.x = C0.x; ship.y = C0.y; ship.a = A0; ship.vis = true; ship.onPad = true; ship.jx = ship.jy = 0;
@@ -359,6 +375,9 @@ function enterCrashPhase(forcedMult) {
   if (hadActive) __sfx("play", "U3");
   for (const p of panels) {
     if (p.state === "active" || (p.state === "queued" && p.betRoundId === globalRoundId)) {
+      if (myRoundBet && myRoundBet.betId === p.betId && myRoundBet.status !== "cashed") {
+        myRoundBet = Object.assign({}, myRoundBet, { status: "crashed", winAmount: 0 });
+      }
       p.state = "idle"; p.stake = 0; p.betId = null; p.betRoundId = 0; p.busy = false;
     }
   }
@@ -370,6 +389,17 @@ function applyServerState(st) {
   if (typeof st.serverTime === "number" && isFinite(st.serverTime)) {
     serverClockOffsetMs = Date.now() - st.serverTime;
   }
+  if (typeof st.waitMs === "number" && st.waitMs > 0) {
+    WAIT_SEC = st.waitMs / 1000;
+    TOTAL_PREP_SEC = WAIT_SEC + LAUNCH_SEC;
+  }
+  if (typeof st.launchMs === "number" && st.launchMs > 0) {
+    LAUNCH_SEC = st.launchMs / 1000;
+    TOTAL_PREP_SEC = WAIT_SEC + LAUNCH_SEC;
+  }
+  if (typeof st.afterMs === "number" && st.afterMs > 0) {
+    AFTER = st.afterMs / 1000;
+  }
   if (typeof st.growth === "number" && st.growth > 0) GROWTH = st.growth;
   if (typeof st.maxMult === "number" && st.maxMult > 1) MAX_MULT = st.maxMult;
   if (typeof st.balance === "number" && isFinite(st.balance)) {
@@ -378,45 +408,75 @@ function applyServerState(st) {
     syncDefaultBets();
   }
 
+  const prevRoundId = globalRoundId;
+  const prevPhase = phase;
+  const roundChanged = prevRoundId !== 0 && prevRoundId !== st.roundId;
+  if (roundChanged) {
+    myRoundBet = null;
+    for (const p of panels) {
+      if (p.betRoundId && p.betRoundId !== st.roundId && !p.busy) {
+        p.state = "idle"; p.stake = 0; p.betId = null; p.betRoundId = 0;
+      }
+    }
+  }
+
   liveBets = Array.isArray(st.bets) ? st.bets : [];
   totalBetsCount = Number(st.totalBetsCount) || liveBets.length;
 
   const b = __bridge();
-  const myUid = b && b.getUserId ? b.getUserId() : 0;
+  const myUid = Number(b && b.getUserId ? b.getUserId() : 0);
 
   // Detect any newly cashed bets (manual or server auto-cashout) in liveBets
   for (const lb of liveBets) {
-    if (!lb || lb.status !== "cashed") continue;
-    const isMine = (myUid && lb.userId === myUid) || panels.some((p) => p.betId && p.betId === lb.betId);
+    if (!lb) continue;
+    const isMine = (myUid > 0 && Number(lb.userId) === myUid) || panels.some((p) => p.betId && p.betId === lb.betId);
+    if (isMine && Number(lb.roundId) === st.roundId && lb.status !== "cancelled") {
+      if (!myRoundBet || myRoundBet.betId === lb.betId || myRoundBet.roundId !== st.roundId) {
+        myRoundBet = Object.assign({}, myRoundBet || {}, lb);
+      } else if (lb.status === "cashed" || lb.status === "crashed") {
+        myRoundBet = Object.assign({}, myRoundBet, lb);
+      }
+    }
+    if (lb.status !== "cashed") continue;
     if (isMine && !serverPoppedBetIds.has(lb.betId)) {
       for (const p of panels) {
         if (p.betId === lb.betId) {
           p.state = "idle"; p.stake = 0; p.betId = null; p.betRoundId = 0; p.busy = false;
         }
       }
+      myRoundBet = Object.assign({}, myRoundBet || {}, lb, { status: "cashed" });
       triggerPopupForBet(lb.cashoutMult, lb.winAmount, lb.betAmount, lb.betId, lb.roundId);
       // Sync wallet right away when server auto-cashout fires
       if (b) {
         b.api("/api/games/rsg-crash/session", "GET").then((d) => {
           if (d && typeof d.balance === "number") { balance = d.balance; balanceLoaded = true; }
+          if (d && d.state) applyServerState(d.state);
         }).catch(() => {});
       }
     }
   }
 
-  // Authoritative reconciliation of myBets when present in HTTP responses
+  // Authoritative reconciliation of myBets / myRoundBet when present in HTTP responses
   if (Array.isArray(st.myBets)) {
+    const serverCurrent = st.myBets.find((mb) => Number(mb.roundId) === st.roundId && mb.status !== "cancelled") || null;
+    myRoundBet = serverCurrent ? Object.assign({}, serverCurrent) : null;
     for (const p of panels) {
-      const live = st.myBets.find((mb) => mb.panelId === p.n && (mb.status === "active" || mb.status === "queued"));
+      const live = st.myBets.find((mb) => Number(mb.roundId) === st.roundId && Number(mb.panelId) === p.n && (mb.status === "active" || mb.status === "queued"));
       if (live) {
         p.betId = live.betId;
         p.stake = Number(live.betAmount) || p.stake || p.bet;
         p.betRoundId = Number(live.roundId) || st.roundId;
         p.state = live.status === "active" ? "active" : "queued";
+        if (typeof live.autoTargetMult === "number" && live.autoTargetMult >= 1.05) {
+          p.acOn = true;
+          p.acAt = live.autoTargetMult;
+        }
       } else if (!p.busy) {
         p.state = "idle"; p.stake = 0; p.betId = null; p.betRoundId = 0;
       }
     }
+  } else if (st.myRoundBet && Number(st.myRoundBet.roundId) === st.roundId && st.myRoundBet.status !== "cancelled") {
+    myRoundBet = Object.assign({}, st.myRoundBet);
   }
 
   if (Array.isArray(st.history)) {
@@ -427,8 +487,6 @@ function applyServerState(st) {
     });
   }
 
-  const prevRoundId = globalRoundId;
-  const prevPhase = phase;
   globalRoundId = st.roundId;
   serverPhase = st.phase || "wait";
   serverPhaseStartedAt = Number(st.phaseStartedAt) || serverNow();
@@ -448,6 +506,10 @@ function applyServerState(st) {
       padAlpha = prevRoundId === 0 ? 1 : 0;
       if (prevRoundId && prevRoundId !== globalRoundId) {
         for (const bd of [planets, sats]) for (const o of bd.arr) Object.assign(o, bd.make(false));
+        // Pull authenticated session at start of every new round to guarantee wallet & myBets sync
+        if (b && myUid > 0 && !Array.isArray(st.myBets)) {
+          fetchGlobalState(true);
+        }
       }
     }
   } else if (serverPhase === "launch") {
@@ -469,6 +531,9 @@ function applyServerState(st) {
       pt = elapsedSec;
       for (const p of panels) {
         if (p.state === "queued" && p.betRoundId === globalRoundId) p.state = "active";
+      }
+      if (myRoundBet && myRoundBet.roundId === globalRoundId && myRoundBet.status === "queued") {
+        myRoundBet = Object.assign({}, myRoundBet, { status: "active" });
       }
       __sfxMile = 0; __sfxRate = 0;
       if (elapsedSec < 0.45 && prevPhase === "launch") {
@@ -520,73 +585,115 @@ function fetchGlobalState(withAuthSession) {
 
 // ------------------------------------------------------------------ panel actions
 function cashout(p, autoTargetMult) {
-  if (p.state !== "active" || phase !== "fly" || p.busy || !p.betId || !__bridge()) return;
+  if (p.state !== "active" || phase !== "fly" || p.busy || actionInFlight || !p.betId || !__bridge()) return;
   p.busy = true;
+  actionInFlight = true;
   const stake = p.stake, betId = p.betId, rid = p.betRoundId || globalRoundId;
   const reqMult = typeof autoTargetMult === "number" ? autoTargetMult : undefined;
   __bridge().api("/api/games/rsg-crash/cashout", "POST", { betId, autoTargetMult: reqMult }).then((data) => {
     p.busy = false;
+    actionInFlight = false;
     if (typeof data.balance === "number") { balance = data.balance; balanceLoaded = true; }
     if (data && data.state) applyServerState(data.state);
-    if (data && !data.crashed) {
+    if (data && !data.crashed && Number(data.winAmount) > 0) {
       const m = Number(data.multiplier) || mult;
-      const winAmt = Number(data.winAmount) || Math.floor(stake * m);
+      const winAmt = Number(data.winAmount);
       p.state = "idle"; p.stake = 0; p.betId = null; p.betRoundId = 0;
+      myRoundBet = { betId, roundId: rid, panelId: p.n, betAmount: stake, status: "cashed", cashoutMult: m, winAmount: winAmt };
       triggerPopupForBet(m, winAmt, stake, betId, rid);
     } else if (data && data.crashed) {
       p.state = "idle"; p.stake = 0; p.betId = null; p.betRoundId = 0;
+      if (myRoundBet && myRoundBet.betId === betId) {
+        myRoundBet = Object.assign({}, myRoundBet, { status: "crashed", winAmount: 0 });
+      }
       const cm = Number(data.crashAt) || mult;
       if (phase === "fly") enterCrashPhase(cm);
     }
   }).catch((err) => {
     p.busy = false;
+    actionInFlight = false;
     showToast((err && err.message) || "Cashout failed");
+    fetchGlobalState(true);
   });
 }
 
 function placeBet(p) {
-  if (p.state !== "idle" || p.busy) return;
+  if (p.state !== "idle" || p.busy || actionInFlight) return;
   if (!__bridge()) { showToast("Not connected"); return; }
+  if (!isBettingOpen()) {
+    showToast("Betting closed — wait next round");
+    return;
+  }
+  if (hasBetThisRound()) {
+    showToast("1 bet per round only");
+    return;
+  }
   if (balance < p.bet) {
     p.auto = false;
     showToast(balanceLoaded ? "Not enough points" : "Syncing balance...");
     return;
   }
   p.busy = true;
+  actionInFlight = true;
   const amount = Math.floor(p.bet);
   const body = { betAmount: amount, panelId: p.n };
   if (p.acOn && p.acAt >= 1.05) body.autoTargetMult = p.acAt;
   __bridge().api("/api/games/rsg-crash/bet", "POST", body).then((data) => {
     p.busy = false;
+    actionInFlight = false;
     if (typeof data.balance === "number") { balance = data.balance; balanceLoaded = true; }
     p.betId = data.betId;
     p.stake = Number(data.betAmount) || amount;
     p.betRoundId = Number(data.roundId) || globalRoundId;
     p.state = "queued";
+    myRoundBet = {
+      betId: data.betId,
+      roundId: p.betRoundId,
+      panelId: p.n,
+      betAmount: p.stake,
+      autoTargetMult: typeof data.autoTargetMult === "number" ? data.autoTargetMult : (p.acOn ? p.acAt : null),
+      status: "queued",
+      cashoutMult: null,
+      winAmount: 0,
+    };
     __sfx("play", "C8");
     if (data && data.state) applyServerState(data.state);
   }).catch((err) => {
     p.busy = false;
+    actionInFlight = false;
     p.auto = false;
     showToast((err && err.message) || "Bet failed");
+    fetchGlobalState(true);
   });
 }
 
 function pressMain(p) {
-  if (p.busy) return;
-  if (p.state === "active") return cashout(p);
+  if (p.busy || actionInFlight) return;
+  if (p.state === "active") {
+    if (phase !== "fly") return;
+    return cashout(p);
+  }
   __sfx("play", "U4");
   if (p.state === "queued") {
+    if (!canCancelPanel(p)) {
+      showToast("Bet locked — round starting");
+      return;
+    }
     if (!p.betId || !__bridge()) return;
     p.busy = true;
+    actionInFlight = true;
     __bridge().api("/api/games/rsg-crash/cancel", "POST", { betId: p.betId }).then((data) => {
       p.busy = false;
+      actionInFlight = false;
       if (typeof data.balance === "number") { balance = data.balance; balanceLoaded = true; }
       p.state = "idle"; p.stake = 0; p.betId = null; p.betRoundId = 0; p.auto = false;
+      myRoundBet = null;
       if (data && data.state) applyServerState(data.state);
     }).catch((err) => {
       p.busy = false;
+      actionInFlight = false;
       showToast((err && err.message) || "Cancel failed");
+      fetchGlobalState(true);
     });
     return;
   }
@@ -594,17 +701,38 @@ function pressMain(p) {
 }
 
 function toggleAuto(p) {
-  p.auto = !p.auto;
+  const next = !p.auto;
+  // Strict 1-bet-per-round: enable auto-bet on at most 1 panel at a time
+  if (next) {
+    for (const other of panels) {
+      if (other.n !== p.n) other.auto = false;
+    }
+  }
+  p.auto = next;
   __sfx("play", p.auto ? "U7" : "U6");
-  if (p.auto && p.state === "idle" && !p.busy && (phase === "wait" || phase === "launch")) {
-    serverAutoBetFiredRound[p.n] = globalRoundId;
+  if (p.auto && isBettingOpen() && !hasBetThisRound() && p.state === "idle" && !p.busy && !actionInFlight) {
+    serverAutoBetFiredRound = globalRoundId;
     placeBet(p);
   }
 }
-function toggleAutoCash(p) { p.acOn = !p.acOn; __sfx("play", "U6"); }
-function stepAutoCash(p) { p.acAt = AC_STEPS[(AC_STEPS.indexOf(p.acAt) + 1) % AC_STEPS.length]; __sfx("play", "U6"); }
+function toggleAutoCash(p) {
+  if (!canEditPanelControls(p)) {
+    showToast(hasBetThisRound() ? "Auto collect locked for this round" : "Wait for next round");
+    return;
+  }
+  p.acOn = !p.acOn;
+  __sfx("play", "U6");
+}
+function stepAutoCash(p) {
+  if (!canEditPanelControls(p)) {
+    showToast(hasBetThisRound() ? "Auto collect locked for this round" : "Wait for next round");
+    return;
+  }
+  p.acAt = AC_STEPS[(AC_STEPS.indexOf(p.acAt) + 1) % AC_STEPS.length];
+  __sfx("play", "U6");
+}
 function adjust(p, how) {
-  if (p.state !== "idle" || p.busy) return;
+  if (!canEditPanelControls(p)) return;
   __sfx("play", "U5");
   const idx = BET_STEPS.findIndex((s) => s >= p.bet);
   let v = p.bet;
@@ -636,10 +764,12 @@ function update(dt) {
   let ground = 0;
   if (phase === "wait") {
     pt = Math.min(WAIT_SEC, pt);
-    for (const p of panels) {
-      if (p.auto && p.state === "idle" && !p.busy && globalRoundId && serverAutoBetFiredRound[p.n] !== globalRoundId) {
-        serverAutoBetFiredRound[p.n] = globalRoundId;
-        placeBet(p);
+    // Strict 1-bet-per-round auto-bet: fire ONLY during open wait phase on at most 1 panel
+    if (isBettingOpen() && !hasBetThisRound() && !actionInFlight && serverAutoBetFiredRound !== globalRoundId) {
+      const autoPanel = panels.find((p) => p.auto && p.state === "idle" && !p.busy);
+      if (autoPanel) {
+        serverAutoBetFiredRound = globalRoundId;
+        placeBet(autoPanel);
       }
     }
   } else if (phase === "launch") {
@@ -947,10 +1077,16 @@ function drawUI() {
   });
 
   if (phase === "wait" || phase === "launch") {
-    text("wait_cap", "WAITING FOR NEXT ROUND", { dy: SDY, color: "#E8F0FF" });
+    const remSec = getWaitRemainingSec();
+    const waitLabel = phase === "wait"
+      ? `WAITING FOR NEXT ROUND · ${Math.ceil(remSec)}s`
+      : "LAUNCHING...";
+    text("wait_cap", waitLabel, { dy: SDY, color: "#E8F0FF", maxW: MOB ? 640 : 540 });
     ui("track", 0, SDY);
     const fl = U.fill;
-    const elapsedPrep = phase === "wait" ? pt : WAIT_SEC + pt;
+    const elapsedPrep = phase === "wait"
+      ? clamp(WAIT_SEC - remSec, 0, WAIT_SEC)
+      : WAIT_SEC + clamp(pt, 0, LAUNCH_SEC);
     const k = clamp(elapsedPrep / TOTAL_PREP_SEC, 0, 1);
     const full = U.track.w;
     if (IMG.ui_fill && k > 0) g.drawImage(IMG.ui_fill, 0, 0, Math.min(IMG.ui_fill.width, fl.w), fl.h, fl.x, fl.y + SDY, full * k, fl.h);
@@ -962,19 +1098,46 @@ function drawUI() {
   }
 
   ui("panel1"); ui("panel2");
+  const roundHasBet = hasBetThisRound();
+  const waitOpen = isBettingOpen();
   for (const p of panels) {
     const dx = p.n === 1 ? 0 : L.p2_main.x - L.p1_main.x, pre = "p" + p.n + "_";
     if (p.auto) ui("auto_on", p.n === 1 ? 0 : L.p2_auto.x - L.p1_auto.x, p.n === 1 ? 0 : L.p2_auto.y - L.p1_auto.y);
     if (p.acOn) ui("ac_on", p.n === 1 ? 0 : L.p2_acs.x - L.p1_acs.x, p.n === 1 ? 0 : L.p2_acs.y - L.p1_acs.y);
     text(pre + "bet_val", fmt(p.bet), { maxW: MOB ? 240 : 160 });
     if (p.state === "idle") {
+      const blocked = !waitOpen || roundHasBet;
+      g.save();
+      if (blocked) g.globalAlpha = 0.58;
       ui("btn_bet", dx);
-      text(pre + "bet_lbl", "PLAY");
-      text(pre + "bet_sub", fmt(p.bet) + " PTS", { maxW: MOB ? 360 : 220 });
+      if (!roundHasBet && waitOpen) {
+        text(pre + "bet_lbl", "PLAY");
+        text(pre + "bet_sub", fmt(p.bet) + " PTS", { maxW: MOB ? 360 : 220 });
+      } else if (myRoundBet && myRoundBet.roundId === globalRoundId && myRoundBet.status === "cashed" && Number(myRoundBet.panelId) === p.n) {
+        const profitVal = Math.max(0, (Number(myRoundBet.winAmount) || 0) - (Number(myRoundBet.betAmount) || 0));
+        text(pre + "bet_lbl", "COLLECTED", { maxW: MOB ? 360 : 220 });
+        text(pre + "bet_sub", "+" + fmt(profitVal) + " PTS", { maxW: MOB ? 360 : 220 });
+      } else if (roundHasBet) {
+        text(pre + "bet_lbl", "WAIT", { maxW: MOB ? 360 : 220 });
+        text(pre + "bet_sub", "1 bet per round", { maxW: MOB ? 360 : 220 });
+      } else {
+        text(pre + "bet_lbl", "WAIT", { maxW: MOB ? 360 : 220 });
+        text(pre + "bet_sub", "betting closed", { maxW: MOB ? 360 : 220 });
+      }
+      g.restore();
     } else if (p.state === "queued") {
+      const canCancel = waitOpen && p.betRoundId === globalRoundId;
+      g.save();
+      if (!canCancel) g.globalAlpha = 0.72;
       ui("btn_cancel", dx);
-      text(pre + "cancel_lbl", "CANCEL");
-      text(pre + "cancel_sub", "waiting for next round", { maxW: MOB ? 360 : 220 });
+      if (canCancel) {
+        text(pre + "cancel_lbl", "CANCEL");
+        text(pre + "cancel_sub", `locked in ${Math.ceil(getWaitRemainingSec())}s`, { maxW: MOB ? 360 : 220 });
+      } else {
+        text(pre + "cancel_lbl", "LOCKED");
+        text(pre + "cancel_sub", "launching...", { maxW: MOB ? 360 : 220 });
+      }
+      g.restore();
     } else {
       ui("btn_cashout", dx);
       text(pre + "cashout_lbl", "COLLECT");
@@ -1050,14 +1213,21 @@ function toCanvas(e) {
 }
 HIT.push([{ x: HUDI.x + 2 * HSTEP, y: HUDI.y, w: HUDI.s, h: HUDI.s }, () => { if (window.parent !== window) window.parent.postMessage({ rsg: 'how' }, '*'); }]);
 const hitAt = ([x, y]) => HIT.find(([b]) => b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-let lastTapAt = 0;
+let lastPointerDownAt = 0, lastHitAt = 0, lastHitRef = null;
 function handleCanvasTap(e) {
-  if (e.type === "pointerdown" && e.pointerType === "mouse" && e.button !== 0) return;
   const now = performance.now();
-  if (now - lastTapAt < 350) return;
-  lastTapAt = now;
+  // Suppress synthetic click emitted right after pointerdown on Android WebView / mobile Safari
+  if (e.type === "click" && now - lastPointerDownAt < 500) return;
+  if (e.type === "pointerdown") {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    lastPointerDownAt = now;
+  }
   const h = hitAt(toCanvas(e));
-  if (h) h[1]();
+  if (!h) return;
+  if (h === lastHitRef && now - lastHitAt < 120) return;
+  lastHitRef = h;
+  lastHitAt = now;
+  h[1]();
 }
 cv.addEventListener("pointerdown", (e) => {
   if (e.cancelable) e.preventDefault();
@@ -1066,6 +1236,10 @@ cv.addEventListener("pointerdown", (e) => {
 cv.addEventListener("click", handleCanvasTap);
 cv.addEventListener("pointermove", (e) => { cv.style.cursor = hitAt(toCanvas(e)) ? "pointer" : "default"; });
 addEventListener("keydown", (e) => { if (e.code === "Space") { e.preventDefault(); pressMain(panels[0]); } });
+window.addEventListener("online", () => { fetchGlobalState(true); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) fetchGlobalState(true);
+});
 
 // ------------------------------------------------------------------ boot
 requestAnimationFrame(frame);

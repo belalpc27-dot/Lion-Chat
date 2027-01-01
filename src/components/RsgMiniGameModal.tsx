@@ -15,7 +15,7 @@ interface RsgGameMeta {
 const RSG_GAME_META: Record<RsgGameId, RsgGameMeta> = {
   rsg_crash: {
     apiKey: 'rsg-crash',
-    url: '/rsg-games/games/crash/mobile.html?v=3',
+    url: '/rsg-games/games/crash/mobile.html?v=4',
     title: 'Crash 🚀',
   },
   rsg_coinflip: {
@@ -151,8 +151,18 @@ export const RsgMiniGameModal: React.FC<RsgMiniGameModalProps> = ({
       }
     };
     void syncSession();
+    const onOnline = () => { void syncSession(); };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void syncSession();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       cancelled = true;
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [gameId, meta.apiKey, postToIframe, sendInitToIframe]);
 
