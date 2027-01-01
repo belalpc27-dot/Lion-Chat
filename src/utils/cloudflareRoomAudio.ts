@@ -23,10 +23,17 @@ export interface SfuPublisherInfo {
 
 export interface SfuServerStatus {
   mode: 'cloudflare' | 'websocket';
+  roomMode?: 'cloudflare' | 'websocket';
+  roomModeVersion?: number;
+  roomReason?: string;
   configured: boolean;
   quotaExceeded: boolean;
+  preLimitReached?: boolean;
+  quotaLocked?: boolean;
   monthKey?: string;
   estimatedBytes?: number;
+  apiReportedBytes?: number;
+  preLimitBytes?: number;
   thresholdBytes?: number;
   freeLimitBytes?: number;
   percentOfThreshold?: number;
@@ -150,6 +157,7 @@ export class CloudflareRoomAudioClient {
 
   private isPlaybackMuted = false;
   private blockedUserIds = new Set<string>();
+  private handedOffSpeakers = new Set<string>();
 
   // Local publish state
   private localStream: MediaStream | null = null;
@@ -174,7 +182,9 @@ export class CloudflareRoomAudioClient {
   // Reconnect control
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private disconnectGraceTimer: ReturnType<typeof setTimeout> | null = null;
   private intentionalLeave = false;
+  private joinSeq = 0;
 
   constructor(opts?: CloudflareRoomAudioOptions) {
     this.onFallbackToWebSocket = opts?.onFallbackToWebSocket;
@@ -188,6 +198,10 @@ export class CloudflareRoomAudioClient {
 
   public getRoomId(): string {
     return this.roomId;
+  }
+
+  public getSessionId(): string {
+    return this.sessionId;
   }
 
   public setSelfUserId(uid: string | number | null | undefined): void {
@@ -204,10 +218,33 @@ export class CloudflareRoomAudioClient {
     this.applyMuteStateToAllElements();
   }
 
+  /**
+   * Called during Make-Before-Break failover the exact millisecond fallback WebSocket audio
+   * begins rendering for a specific remote speaker, eliminating double audio / echo.
+   */
+  public muteRemoteSpeaker(userId: string | number): void {
+    const uId = String(userId || '').trim();
+    if (!uId) return;
+    this.handedOffSpeakers.add(uId);
+    this.applyMuteStateToAllElements();
+  }
+
+  public muteAllRemoteAudio(): void {
+    for (const entry of this.remoteEntries.values()) {
+      this.handedOffSpeakers.add(entry.publisherUserId);
+      if (entry.audioEl) {
+        entry.audioEl.muted = true;
+      }
+    }
+  }
+
   private applyMuteStateToAllElements(): void {
     for (const entry of this.remoteEntries.values()) {
       if (entry.audioEl) {
-        entry.audioEl.muted = this.isPlaybackMuted || this.blockedUserIds.has(entry.publisherUserId);
+        entry.audioEl.muted =
+          this.isPlaybackMuted ||
+          this.blockedUserIds.has(entry.publisherUserId) ||
+          this.handedOffSpeakers.has(entry.publisherUserId);
       }
     }
   }
@@ -239,10 +276,21 @@ export class CloudflareRoomAudioClient {
     }
   }
 
-  public async fetchServerStatus(): Promise<SfuServerStatus | null> {
-    const res = await this.apiJson<SfuServerStatus>('/api/sfu/status');
+  public async fetchServerStatus(roomId?: string | number): Promise<SfuServerStatus | null> {
+    const qs = roomId !== undefined ? `?roomId=${encodeURIComponent(String(roomId))}` : '';
+    const res = await this.apiJson<SfuServerStatus>(`/api/sfu/status${qs}`);
     if (!res.ok || !res.data) return null;
     return res.data;
+  }
+
+  public async reportFallbackToServer(roomId: string | number, reason: string): Promise<void> {
+    const rId = String(roomId || '').trim();
+    if (!rId) return;
+    await this.apiJson('/api/sfu/report-fallback', {
+      roomId: rId,
+      sessionId: this.sessionId || undefined,
+      reason,
+    }, true);
   }
 
   private ensureMeterCtx(): AudioContext | null {
@@ -385,7 +433,9 @@ export class CloudflareRoomAudioClient {
     }
 
     await this.leaveRoom();
+    const myJoinSeq = ++this.joinSeq;
     this.intentionalLeave = false;
+    this.handedOffSpeakers.clear();
     this.roomId = cleanRoomId;
     this.reconnectAttempts = 0;
     this.knownPublishers.clear();
@@ -397,10 +447,10 @@ export class CloudflareRoomAudioClient {
       }
     }
 
-    return this.openSessionAndSubscribe(cleanRoomId);
+    return this.openSessionAndSubscribe(cleanRoomId, myJoinSeq);
   }
 
-  private async openSessionAndSubscribe(roomId: string): Promise<boolean> {
+  private async openSessionAndSubscribe(roomId: string, myJoinSeq = this.joinSeq): Promise<boolean> {
     this.onStateChange?.(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
     const sessRes = await this.apiJson<{
@@ -410,15 +460,18 @@ export class CloudflareRoomAudioClient {
       error?: string;
     }>('/api/sfu/session', { roomId });
 
-    if (!sessRes.ok || !sessRes.data?.sessionId || sessRes.data.mode !== 'cloudflare') {
-      this.active = false;
-      this.onStateChange?.('fallback');
-      this.onFallbackToWebSocket?.(sessRes.data?.error || 'sfu_unavailable');
+    if (this.intentionalLeave || this.roomId !== roomId || myJoinSeq !== this.joinSeq) {
+      if (sessRes.data?.sessionId) {
+        void this.apiJson('/api/sfu/close-session', { roomId, sessionId: sessRes.data.sessionId }, true);
+      }
       return false;
     }
 
-    if (this.intentionalLeave || this.roomId !== roomId) {
-      void this.apiJson('/api/sfu/close-session', { roomId, sessionId: sessRes.data.sessionId }, true);
+    if (!sessRes.ok || !sessRes.data?.sessionId || sessRes.data.mode !== 'cloudflare') {
+      this.cleanupPeerOnly();
+      this.active = false;
+      this.onStateChange?.('fallback');
+      this.onFallbackToWebSocket?.(sessRes.data?.error || 'sfu_unavailable');
       return false;
     }
 
@@ -430,7 +483,11 @@ export class CloudflareRoomAudioClient {
     });
 
     pc.ontrack = (ev) => {
-      const mid = ev.transceiver?.mid || '';
+      let mid = ev.transceiver?.mid || '';
+      if (!mid && ev.track) {
+        const match = pc.getTransceivers().find((tr) => tr.receiver?.track === ev.track);
+        mid = match?.mid || '';
+      }
       const entryKey = mid ? this.midToEntryKey.get(mid) : undefined;
       if (!entryKey) return;
       const entry = this.remoteEntries.get(entryKey);
@@ -444,9 +501,27 @@ export class CloudflareRoomAudioClient {
       if (this.pc !== pc || this.intentionalLeave) return;
       const st = pc.connectionState;
       if (st === 'connected') {
+        if (this.disconnectGraceTimer) {
+          clearTimeout(this.disconnectGraceTimer);
+          this.disconnectGraceTimer = null;
+        }
         this.reconnectAttempts = 0;
         this.onStateChange?.('connected');
-      } else if (st === 'failed' || st === 'disconnected') {
+      } else if (st === 'disconnected') {
+        // Brief mobile Wi-Fi/4G handoffs transiently mark ICE 'disconnected' and often self-recover in <2s
+        if (!this.disconnectGraceTimer) {
+          this.disconnectGraceTimer = setTimeout(() => {
+            this.disconnectGraceTimer = null;
+            if (this.pc === pc && !this.intentionalLeave && pc.connectionState !== 'connected') {
+              this.scheduleReconnect();
+            }
+          }, 2500);
+        }
+      } else if (st === 'failed') {
+        if (this.disconnectGraceTimer) {
+          clearTimeout(this.disconnectGraceTimer);
+          this.disconnectGraceTimer = null;
+        }
         this.scheduleReconnect();
       }
     };
@@ -474,33 +549,46 @@ export class CloudflareRoomAudioClient {
       await this.publishStream(this.localStream);
     }
 
-    this.onStateChange?.('connected');
-    return true;
+    if (this.active && this.pc === pc) {
+      this.onStateChange?.('connected');
+    }
+    return this.active;
   }
 
   private scheduleReconnect(): void {
     if (this.intentionalLeave || this.destroyed || !this.roomId || this.reconnectTimer) return;
-    if (this.reconnectAttempts >= 5) {
+    if (this.reconnectAttempts >= 3) {
+      const targetRoom = this.roomId;
+      void this.reportFallbackToServer(targetRoom, 'webrtc_reconnect_exhausted');
       this.cleanupPeerOnly();
       this.active = false;
       this.onStateChange?.('fallback');
       this.onFallbackToWebSocket?.('webrtc_reconnect_exhausted');
       return;
     }
-    const delayMs = Math.min(8000, 1000 * Math.pow(2, this.reconnectAttempts));
+    const delayMs = Math.min(4000, 800 * Math.pow(2, this.reconnectAttempts));
     this.reconnectAttempts += 1;
     this.onStateChange?.('reconnecting');
 
-    this.reconnectTimer = setTimeout(() => {
+    this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       if (this.intentionalLeave || this.destroyed || !this.roomId) return;
       const targetRoom = this.roomId;
+      const status = await this.fetchServerStatus(targetRoom);
+      if (this.intentionalLeave || this.destroyed || this.roomId !== targetRoom) return;
+      if (status && (status.quotaExceeded || status.roomMode === 'websocket' || status.mode === 'websocket')) {
+        this.cleanupPeerOnly();
+        this.active = false;
+        this.onStateChange?.('fallback');
+        this.onFallbackToWebSocket?.(status.roomReason || 'quota_or_room_fallback');
+        return;
+      }
       const oldSessionId = this.sessionId;
       this.cleanupPeerOnly();
       if (oldSessionId) {
         void this.apiJson('/api/sfu/close-session', { roomId: targetRoom, sessionId: oldSessionId }, true);
       }
-      void this.openSessionAndSubscribe(targetRoom);
+      void this.openSessionAndSubscribe(targetRoom, this.joinSeq);
     }, delayMs);
   }
 
@@ -517,7 +605,10 @@ export class CloudflareRoomAudioClient {
     }
     entry.audioEl.srcObject = stream;
     entry.audioEl.volume = 1.0;
-    entry.audioEl.muted = this.isPlaybackMuted || this.blockedUserIds.has(entry.publisherUserId);
+    entry.audioEl.muted =
+      this.isPlaybackMuted ||
+      this.blockedUserIds.has(entry.publisherUserId) ||
+      this.handedOffSpeakers.has(entry.publisherUserId);
     entry.audioEl.play().catch(() => {});
   }
 
@@ -579,9 +670,10 @@ export class CloudflareRoomAudioClient {
   }
 
   public async handleTrackPublished(pub: SfuPublisherInfo): Promise<void> {
-    if (!this.active || !this.pc || !pub || pub.roomId !== this.roomId) return;
+    if (this.intentionalLeave || !pub || pub.roomId !== this.roomId) return;
     if (String(pub.userId) === this.selfUserId) return;
     this.knownPublishers.set(String(pub.userId), pub);
+    if (!this.active || !this.pc) return;
     const key = `${pub.sessionId}:${pub.trackName}`;
     if (this.remoteEntries.has(key)) return;
     await this.subscribeToPublishersInternal([pub]);
@@ -635,6 +727,7 @@ export class CloudflareRoomAudioClient {
 
       if (!res.ok || res.data?.fallback) {
         if (res.status === 503 || res.data?.fallback) {
+          this.cleanupPeerOnly();
           this.active = false;
           this.onStateChange?.('fallback');
           this.onFallbackToWebSocket?.('quota_or_unavailable');
@@ -664,24 +757,28 @@ export class CloudflareRoomAudioClient {
       }
 
       if (res.data?.requiresImmediateRenegotiation && res.data.sessionDescription) {
-        await pc.setRemoteDescription(res.data.sessionDescription);
-        const answer = await pc.createAnswer();
-        const tunedAnswer: RTCSessionDescriptionInit = {
-          type: answer.type,
-          sdp: preferOpusMono24kbps(answer.sdp || ''),
-        };
-        await pc.setLocalDescription(tunedAnswer);
-        await waitForIceGathering(pc);
-        const localDesc = pc.localDescription;
-        if (localDesc?.sdp) {
-          await this.apiJson('/api/sfu/renegotiate', {
-            roomId: this.roomId,
-            sessionId: this.sessionId,
-            sessionDescription: {
-              type: localDesc.type,
-              sdp: preferOpusMono24kbps(localDesc.sdp),
-            },
-          });
+        try {
+          await pc.setRemoteDescription(res.data.sessionDescription);
+          const answer = await pc.createAnswer();
+          const tunedAnswer: RTCSessionDescriptionInit = {
+            type: answer.type,
+            sdp: preferOpusMono24kbps(answer.sdp || ''),
+          };
+          await pc.setLocalDescription(tunedAnswer);
+          await waitForIceGathering(pc);
+          const localDesc = pc.localDescription;
+          if (localDesc?.sdp && this.sessionId) {
+            await this.apiJson('/api/sfu/renegotiate', {
+              roomId: this.roomId,
+              sessionId: this.sessionId,
+              sessionDescription: {
+                type: localDesc.type,
+                sdp: preferOpusMono24kbps(localDesc.sdp),
+              },
+            });
+          }
+        } catch {
+          try { await pc.setLocalDescription({ type: 'rollback' }); } catch {}
         }
       }
     });
@@ -778,22 +875,41 @@ export class CloudflareRoomAudioClient {
       });
 
       if (!pubRes.ok || !pubRes.data?.track) {
-        if (pubRes.status === 503 || pubRes.data?.fallback) {
-          this.active = false;
-          this.onStateChange?.('fallback');
-          this.onFallbackToWebSocket?.('quota_or_unavailable');
-        }
         try {
           transceiver.stop();
         } catch {}
         this.localTransceiver = null;
+        if (pubRes.status === 503 || pubRes.data?.fallback) {
+          this.cleanupPeerOnly();
+          this.active = false;
+          this.onStateChange?.('fallback');
+          this.onFallbackToWebSocket?.('quota_or_unavailable');
+        }
         return;
       }
 
       if (pubRes.data.sessionDescription) {
         await pc.setRemoteDescription(pubRes.data.sessionDescription);
       }
-      this.localPublishedMid = pubRes.data.track.mid || mid;
+      const publishedMid = pubRes.data.track.mid || mid;
+
+      // Guard against mute/unseat/leave occurring while /api/sfu/publish was in flight
+      if (this.localStream !== stream || !this.active || !this.pc || !audioTrack.enabled || audioTrack.readyState !== 'live') {
+        try { await transceiver.sender.replaceTrack(null); } catch {}
+        try { transceiver.stop(); } catch {}
+        this.localTransceiver = null;
+        if (publishedMid && this.sessionId && this.roomId) {
+          await this.apiJson('/api/sfu/close-tracks', {
+            roomId: this.roomId,
+            sessionId: this.sessionId,
+            mids: [publishedMid],
+            force: true,
+          });
+        }
+        return;
+      }
+
+      this.localPublishedMid = publishedMid;
       this.localPublishedTrackName = pubRes.data.track.trackName;
       ok = true;
     });
@@ -809,10 +925,6 @@ export class CloudflareRoomAudioClient {
     }
     if (this.selfUserId) clearUserVoiceLevel(this.selfUserId);
 
-    const midToClose = this.localPublishedMid;
-    this.localPublishedMid = '';
-    this.localPublishedTrackName = '';
-
     if (this.localTransceiver) {
       try {
         await this.localTransceiver.sender.replaceTrack(null);
@@ -823,9 +935,19 @@ export class CloudflareRoomAudioClient {
       this.localTransceiver = null;
     }
 
-    if (midToClose && this.sessionId && this.roomId) {
-      await this.closeTrackMids([midToClose]);
-    }
+    await this.enqueue(async () => {
+      const midToClose = this.localPublishedMid;
+      this.localPublishedMid = '';
+      this.localPublishedTrackName = '';
+      if (midToClose && this.sessionId && this.roomId) {
+        await this.apiJson('/api/sfu/close-tracks', {
+          roomId: this.roomId,
+          sessionId: this.sessionId,
+          mids: [midToClose],
+          force: true,
+        });
+      }
+    });
   }
 
   private async closeTrackMids(mids: string[]): Promise<void> {
@@ -858,6 +980,10 @@ export class CloudflareRoomAudioClient {
   }
 
   private cleanupPeerOnly(): void {
+    if (this.disconnectGraceTimer) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
+    }
     this.stopMetersAndHeartbeat();
     this.cleanupLocalMeter();
     for (const entry of this.remoteEntries.values()) {
@@ -865,6 +991,7 @@ export class CloudflareRoomAudioClient {
     }
     this.remoteEntries.clear();
     this.midToEntryKey.clear();
+    this.handedOffSpeakers.clear();
     if (this.localTransceiver) {
       try {
         this.localTransceiver.stop();
@@ -886,9 +1013,14 @@ export class CloudflareRoomAudioClient {
 
   public async leaveRoom(): Promise<void> {
     this.intentionalLeave = true;
+    this.joinSeq += 1;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.disconnectGraceTimer) {
+      clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
     }
     const oldRoomId = this.roomId;
     const oldSessionId = this.sessionId;

@@ -69,6 +69,16 @@ export interface WalletDeltaRequest {
   seedDiamonds?: number;
 }
 
+export interface CoinflipRoundRecord {
+  userId: number;
+  roundId: string;
+  betAmount: number;
+  streak: number;
+  hist: Array<'heads' | 'tails'>;
+  active: boolean;
+  createdAt: number;
+}
+
 export interface EconomyTxError extends Error {
   code: 'INSUFFICIENT_BALANCE' | 'VERSION_CONFLICT' | 'INVALID_AMOUNT' | 'ALREADY_SETTLED' | 'NOT_FOUND';
   status: number;
@@ -220,6 +230,39 @@ export interface FishingSessionRecord {
   barrelMaxPower: number;
   lastBarrelAt: number;
   updatedAt: number;
+}
+
+export type CrashBetStatus = 'locked' | 'active' | 'cashed' | 'crashed' | 'cancelled';
+
+export interface CrashBetRecord {
+  betId: string;
+  roundId: number;
+  userId: number;
+  userName: string;
+  userAvatar: string;
+  panelId: number;
+  betAmount: number;
+  autoTargetMult: number | null;
+  status: CrashBetStatus;
+  cashoutMult: number | null;
+  winAmount: number;
+  createdAt: number;
+  settledAt: number | null;
+}
+
+export type CrashEngineState = 'WAITING' | 'LOCKED' | 'RUNNING' | 'CRASHED' | 'SETTLED';
+
+export interface CrashRoundRecord {
+  roundId: number;
+  phase: 'wait' | 'launch' | 'fly' | 'crash';
+  engineState?: CrashEngineState;
+  crashAt: number | null;
+  serverSeed?: string | null;
+  serverSeedHash?: string | null;
+  clientSeed?: string | null;
+  startedAt: number;
+  lockedAt?: number | null;
+  settledAt: number | null;
 }
 
 export function pickWeightedChoiceCSPRNG(gameKey: 'bear-feast' | 'fruit77' | 'fruit-grid'): GameRoundResult {
@@ -396,6 +439,46 @@ export class EconomyDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_fishing_caught_at ON fishing_caught_fish(caught_at);
+
+      CREATE TABLE IF NOT EXISTS crash_rounds (
+        round_id INTEGER PRIMARY KEY,
+        phase TEXT NOT NULL,
+        crash_at REAL,
+        started_at INTEGER NOT NULL,
+        settled_at INTEGER
+      );
+
+      CREATE TABLE IF NOT EXISTS crash_bets (
+        bet_id TEXT PRIMARY KEY,
+        round_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        user_name TEXT NOT NULL,
+        user_avatar TEXT NOT NULL DEFAULT '',
+        panel_id INTEGER NOT NULL DEFAULT 1,
+        bet_amount INTEGER NOT NULL CHECK (bet_amount > 0),
+        auto_target_mult REAL,
+        status TEXT NOT NULL CHECK (status IN ('locked', 'active', 'cashed', 'crashed', 'cancelled')),
+        cashout_mult REAL,
+        win_amount INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        settled_at INTEGER
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_crash_one_bet_per_round
+        ON crash_bets(round_id, user_id) WHERE status != 'cancelled';
+      CREATE INDEX IF NOT EXISTS idx_crash_bets_round ON crash_bets(round_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_crash_bets_user ON crash_bets(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_crash_rounds_settled ON crash_rounds(settled_at DESC);
+
+      CREATE TABLE IF NOT EXISTS coinflip_rounds (
+        user_id INTEGER PRIMARY KEY,
+        round_id TEXT NOT NULL,
+        bet_amount INTEGER NOT NULL,
+        streak INTEGER NOT NULL DEFAULT 0,
+        hist_json TEXT NOT NULL DEFAULT '[]',
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL
+      );
     `);
 
     // Safe additive migrations for pre-existing SQLite databases
@@ -412,6 +495,22 @@ export class EconomyDatabase {
     ];
     for (const [col, sql] of migrations) {
       if (!fishingCols.has(col)) {
+        this.db.exec(sql);
+      }
+    }
+
+    const crashRoundCols = new Set(
+      (this.db.prepare('PRAGMA table_info(crash_rounds)').all() as Array<{ name: string }>).map((c) => c.name)
+    );
+    const crashMigrations: Array<[string, string]> = [
+      ['engine_state', "ALTER TABLE crash_rounds ADD COLUMN engine_state TEXT NOT NULL DEFAULT 'WAITING'"],
+      ['locked_at', 'ALTER TABLE crash_rounds ADD COLUMN locked_at INTEGER'],
+      ['server_seed', 'ALTER TABLE crash_rounds ADD COLUMN server_seed TEXT'],
+      ['server_seed_hash', 'ALTER TABLE crash_rounds ADD COLUMN server_seed_hash TEXT'],
+      ['client_seed', 'ALTER TABLE crash_rounds ADD COLUMN client_seed TEXT'],
+    ];
+    for (const [col, sql] of crashMigrations) {
+      if (!crashRoundCols.has(col)) {
         this.db.exec(sql);
       }
     }
@@ -1713,6 +1812,543 @@ export class EconomyDatabase {
     const res = this.db.prepare('DELETE FROM idempotency_keys WHERE created_at < ?').run(cutoff);
     this.db.prepare('DELETE FROM fishing_caught_fish WHERE caught_at < ?').run(Date.now() - 24 * 60 * 60 * 1000);
     return Number(res.changes || 0);
+  }
+
+  // =========================================================================
+  // SERVER-AUTHORITATIVE CRASH GAME — ACID PERSISTENCE
+  // =========================================================================
+
+  private mapCrashBetRow(r: Record<string, unknown>): CrashBetRecord {
+    return {
+      betId: String(r.bet_id),
+      roundId: Number(r.round_id),
+      userId: Number(r.user_id),
+      userName: String(r.user_name || 'لاعب'),
+      userAvatar: String(r.user_avatar || ''),
+      panelId: Number(r.panel_id) === 2 ? 2 : 1,
+      betAmount: Number(r.bet_amount),
+      autoTargetMult: r.auto_target_mult !== null && r.auto_target_mult !== undefined ? Number(r.auto_target_mult) : null,
+      status: String(r.status) as CrashBetStatus,
+      cashoutMult: r.cashout_mult !== null && r.cashout_mult !== undefined ? Number(r.cashout_mult) : null,
+      winAmount: Number(r.win_amount || 0),
+      createdAt: Number(r.created_at),
+      settledAt: r.settled_at !== null && r.settled_at !== undefined ? Number(r.settled_at) : null,
+    };
+  }
+
+  public upsertCrashRound(round: {
+    roundId: number;
+    phase: 'wait' | 'launch' | 'fly' | 'crash';
+    engineState?: CrashEngineState;
+    crashAt?: number | null;
+    serverSeed?: string | null;
+    serverSeedHash?: string | null;
+    clientSeed?: string | null;
+    startedAt?: number;
+    lockedAt?: number | null;
+    settledAt?: number | null;
+  }): void {
+    const rid = Math.floor(Number(round.roundId));
+    if (!Number.isFinite(rid) || rid <= 0) return;
+    const now = Date.now();
+    const engState: CrashEngineState =
+      round.engineState ||
+      (round.phase === 'wait'
+        ? 'WAITING'
+        : round.phase === 'launch'
+          ? 'LOCKED'
+          : round.phase === 'fly'
+            ? 'RUNNING'
+            : round.settledAt
+              ? 'SETTLED'
+              : 'CRASHED');
+    this.db
+      .prepare(
+        `INSERT INTO crash_rounds (round_id, phase, engine_state, crash_at, server_seed, server_seed_hash, client_seed, started_at, locked_at, settled_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(round_id) DO UPDATE SET
+           phase = excluded.phase,
+           engine_state = excluded.engine_state,
+           crash_at = COALESCE(excluded.crash_at, crash_rounds.crash_at),
+           server_seed = COALESCE(excluded.server_seed, crash_rounds.server_seed),
+           server_seed_hash = COALESCE(excluded.server_seed_hash, crash_rounds.server_seed_hash),
+           client_seed = COALESCE(excluded.client_seed, crash_rounds.client_seed),
+           locked_at = COALESCE(excluded.locked_at, crash_rounds.locked_at),
+           settled_at = COALESCE(excluded.settled_at, crash_rounds.settled_at)`
+      )
+      .run(
+        rid,
+        round.phase,
+        engState,
+        round.crashAt !== undefined && round.crashAt !== null ? Number(round.crashAt) : null,
+        round.serverSeed ?? null,
+        round.serverSeedHash ?? null,
+        round.clientSeed ?? null,
+        round.startedAt ? Math.floor(round.startedAt) : now,
+        round.lockedAt ? Math.floor(round.lockedAt) : null,
+        round.settledAt ? Math.floor(round.settledAt) : null
+      );
+  }
+
+  public getCrashRoundById(roundId: number): CrashRoundRecord | null {
+    const rid = Math.floor(Number(roundId));
+    if (!Number.isFinite(rid) || rid <= 0) return null;
+    const r = this.db
+      .prepare(
+        `SELECT round_id, phase, engine_state, crash_at, server_seed, server_seed_hash, client_seed, started_at, locked_at, settled_at
+         FROM crash_rounds WHERE round_id = ?`
+      )
+      .get(rid);
+    if (!r) return null;
+    const phaseVal = String(r.phase || 'wait') as CrashRoundRecord['phase'];
+    const revealed = phaseVal === 'crash';
+    return {
+      roundId: Number(r.round_id),
+      phase: phaseVal,
+      engineState: (r.engine_state ? String(r.engine_state) : 'WAITING') as CrashEngineState,
+      crashAt: revealed && r.crash_at !== null && r.crash_at !== undefined ? Number(r.crash_at) : null,
+      serverSeed: revealed && r.server_seed ? String(r.server_seed) : null,
+      serverSeedHash: r.server_seed_hash ? String(r.server_seed_hash) : null,
+      clientSeed: r.client_seed ? String(r.client_seed) : null,
+      startedAt: Number(r.started_at),
+      lockedAt: r.locked_at !== null && r.locked_at !== undefined ? Number(r.locked_at) : null,
+      settledAt: r.settled_at !== null && r.settled_at !== undefined ? Number(r.settled_at) : null,
+    };
+  }
+
+  public getNextCrashRoundId(fallbackRoundId: number): number {
+    const row = this.db.prepare('SELECT MAX(round_id) AS max_id FROM crash_rounds').get();
+    const maxPersisted = Number(row?.max_id || 0);
+    return Math.max(Math.floor(fallbackRoundId), maxPersisted + 1);
+  }
+
+  public getRecentCrashRounds(limit = 20): CrashRoundRecord[] {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT round_id, phase, engine_state, crash_at, server_seed, server_seed_hash, client_seed, started_at, locked_at, settled_at
+         FROM crash_rounds
+         WHERE phase = 'crash' AND crash_at IS NOT NULL
+         ORDER BY round_id DESC
+         LIMIT ?`
+      )
+      .all(safeLimit);
+    return rows
+      .map((r) => ({
+        roundId: Number(r.round_id),
+        phase: 'crash' as const,
+        engineState: (r.engine_state ? String(r.engine_state) : 'SETTLED') as CrashEngineState,
+        crashAt: Number(r.crash_at),
+        serverSeed: r.server_seed ? String(r.server_seed) : null,
+        serverSeedHash: r.server_seed_hash ? String(r.server_seed_hash) : null,
+        clientSeed: r.client_seed ? String(r.client_seed) : null,
+        startedAt: Number(r.started_at),
+        lockedAt: r.locked_at !== null && r.locked_at !== undefined ? Number(r.locked_at) : null,
+        settledAt: r.settled_at !== null && r.settled_at !== undefined ? Number(r.settled_at) : null,
+      }))
+      .reverse();
+  }
+
+  public getCrashRoundBets(roundId: number): CrashBetRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM crash_bets
+         WHERE round_id = ? AND status != 'cancelled'
+         ORDER BY bet_amount DESC, created_at DESC`
+      )
+      .all(Math.floor(Number(roundId)));
+    return rows.map((r) => this.mapCrashBetRow(r));
+  }
+
+  public getUserCrashBetHistory(userId: number, limit = 25): CrashBetRecord[] {
+    const uid = Math.floor(Number(userId));
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM crash_bets
+         WHERE user_id = ? AND status != 'cancelled'
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(uid, safeLimit);
+    return rows.map((r) => this.mapCrashBetRow(r));
+  }
+
+  public getCrashBetById(betId: string): CrashBetRecord | null {
+    if (!betId) return null;
+    const row = this.db.prepare('SELECT * FROM crash_bets WHERE bet_id = ?').get(betId);
+    return row ? this.mapCrashBetRow(row) : null;
+  }
+
+  /**
+   * Atomically verifies balance, debits wallet, logs ledger row, enforces 1-bet-per-round
+   * in SQLite, and inserts the locked bet row in a SINGLE BEGIN IMMEDIATE transaction.
+   */
+  public placeCrashBetAtomic(params: {
+    betId: string;
+    roundId: number;
+    userId: number;
+    userName: string;
+    userAvatar: string;
+    panelId: number;
+    betAmount: number;
+    autoTargetMult: number | null;
+    idempotencyKey: string;
+    seedCoins?: number;
+    seedDiamonds?: number;
+  }): { bet: CrashBetRecord; wallet: WalletRecord; replayed: boolean } {
+    return this.runTransaction(() => {
+      const uid = Math.floor(Number(params.userId));
+      const rid = Math.floor(Number(params.roundId));
+      const amount = Math.floor(Number(params.betAmount));
+      if (!Number.isFinite(uid) || uid <= 0 || !Number.isFinite(rid) || rid <= 0 || !Number.isFinite(amount) || amount <= 0) {
+        throw makeEconomyError('INVALID_AMOUNT', 'بيانات الرهان غير صالحة', 400);
+      }
+
+      // Idempotent replay check
+      const existingById = this.db.prepare('SELECT * FROM crash_bets WHERE bet_id = ?').get(params.betId);
+      if (existingById) {
+        const wallet = this.ensureWalletUnsafe(uid, params.seedCoins, params.seedDiamonds);
+        return { bet: this.mapCrashBetRow(existingById), wallet, replayed: true };
+      }
+
+      // Strict 1-bet-per-round DB check (also backed by partial UNIQUE index)
+      const existingRoundBet = this.db
+        .prepare("SELECT bet_id, status FROM crash_bets WHERE round_id = ? AND user_id = ? AND status != 'cancelled' LIMIT 1")
+        .get(rid, uid);
+      if (existingRoundBet) {
+        const wallet = this.ensureWalletUnsafe(uid, params.seedCoins, params.seedDiamonds);
+        throw makeEconomyError('ALREADY_SETTLED', 'يمكنك وضع رهان واحد فقط في كل جولة', 409, {
+          balance: wallet.coins,
+          version: wallet.version,
+        });
+      }
+
+      // Atomic wallet debit + immutable ledger entry (throws INSUFFICIENT_BALANCE if coins < amount)
+      const { wallet } = this.applyDeltaUnsafe({
+        userId: uid,
+        currency: 'coins',
+        delta: -amount,
+        reason: 'game_bet:rsg-crash',
+        refType: 'crash_bet',
+        refId: params.betId,
+        actorUserId: uid,
+        idempotencyKey: `cr_round_${rid}_u_${uid}`,
+        seedCoins: params.seedCoins,
+        seedDiamonds: params.seedDiamonds,
+        meta: {
+          roundId: rid,
+          panelId: params.panelId === 2 ? 2 : 1,
+          betAmount: amount,
+          autoTargetMult: params.autoTargetMult,
+        },
+      });
+
+      const now = Date.now();
+      this.db
+        .prepare(
+          `INSERT INTO crash_rounds (round_id, phase, engine_state, crash_at, started_at, locked_at, settled_at)
+           VALUES (?, 'wait', 'WAITING', NULL, ?, NULL, NULL)
+           ON CONFLICT(round_id) DO NOTHING`
+        )
+        .run(rid, now);
+
+      this.db
+        .prepare(
+          `INSERT INTO crash_bets
+             (bet_id, round_id, user_id, user_name, user_avatar, panel_id, bet_amount, auto_target_mult, status, cashout_mult, win_amount, created_at, settled_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'locked', NULL, 0, ?, NULL)`
+        )
+        .run(
+          params.betId,
+          rid,
+          uid,
+          String(params.userName || 'لاعب').slice(0, 32),
+          String(params.userAvatar || '').slice(0, 500),
+          params.panelId === 2 ? 2 : 1,
+          amount,
+          params.autoTargetMult,
+          now
+        );
+
+      const saved = this.db.prepare('SELECT * FROM crash_bets WHERE bet_id = ?').get(params.betId);
+      return { bet: this.mapCrashBetRow(saved!), wallet, replayed: false };
+    });
+  }
+
+  public activateCrashRoundBets(roundId: number): number {
+    return this.runTransaction(() => {
+      const rid = Math.floor(Number(roundId));
+      const res = this.db
+        .prepare("UPDATE crash_bets SET status = 'active' WHERE round_id = ? AND status = 'locked'")
+        .run(rid);
+      this.db
+        .prepare("UPDATE crash_rounds SET phase = 'fly', engine_state = 'RUNNING' WHERE round_id = ?")
+        .run(rid);
+      return Number(res.changes || 0);
+    });
+  }
+
+  /**
+   * Atomically settles a winning cashout (manual TAKE or Auto Collect) in ONE SQLite transaction.
+   * Guarantees a bet can NEVER be credited twice or credited after being marked 'crashed'.
+   */
+  public cashoutCrashBetAtomic(params: {
+    betId: string;
+    userId: number;
+    roundId: number;
+    safeMult: number;
+    seedCoins?: number;
+    seedDiamonds?: number;
+  }): {
+    ok: boolean;
+    alreadyCashed: boolean;
+    bet: CrashBetRecord | null;
+    winAmount: number;
+    multiplier: number;
+    wallet: WalletRecord;
+  } {
+    return this.runTransaction(() => {
+      const uid = Math.floor(Number(params.userId));
+      const rid = Math.floor(Number(params.roundId));
+      const row = this.db
+        .prepare('SELECT * FROM crash_bets WHERE bet_id = ? AND user_id = ?')
+        .get(params.betId, uid);
+      if (!row) {
+        const wallet = this.ensureWalletUnsafe(uid, params.seedCoins, params.seedDiamonds);
+        return { ok: false, alreadyCashed: false, bet: null, winAmount: 0, multiplier: 0, wallet };
+      }
+      const current = this.mapCrashBetRow(row);
+      if (current.status === 'cashed') {
+        const wallet = this.ensureWalletUnsafe(uid, params.seedCoins, params.seedDiamonds);
+        return {
+          ok: true,
+          alreadyCashed: true,
+          bet: current,
+          winAmount: current.winAmount,
+          multiplier: current.cashoutMult || 1,
+          wallet,
+        };
+      }
+      if (current.roundId !== rid || current.status !== 'active') {
+        const wallet = this.ensureWalletUnsafe(uid, params.seedCoins, params.seedDiamonds);
+        return { ok: false, alreadyCashed: false, bet: current, winAmount: 0, multiplier: 0, wallet };
+      }
+
+      const safeMult = Math.max(1.0, Math.floor(Number(params.safeMult) * 100 + 1e-9) / 100);
+      const winAmount = Math.floor(current.betAmount * safeMult + 1e-9);
+      const now = Date.now();
+
+      // Atomic compare-and-swap update prevents any double payout race
+      const upd = this.db
+        .prepare(
+          `UPDATE crash_bets
+           SET status = 'cashed', cashout_mult = ?, win_amount = ?, settled_at = ?
+           WHERE bet_id = ? AND status = 'active'`
+        )
+        .run(safeMult, winAmount, now, current.betId);
+      if (Number(upd.changes || 0) === 0) {
+        const latest = this.db.prepare('SELECT * FROM crash_bets WHERE bet_id = ?').get(current.betId);
+        const mapped = latest ? this.mapCrashBetRow(latest) : current;
+        const wallet = this.ensureWalletUnsafe(uid, params.seedCoins, params.seedDiamonds);
+        return {
+          ok: mapped.status === 'cashed',
+          alreadyCashed: mapped.status === 'cashed',
+          bet: mapped,
+          winAmount: mapped.status === 'cashed' ? mapped.winAmount : 0,
+          multiplier: mapped.status === 'cashed' ? (mapped.cashoutMult || 1) : 0,
+          wallet,
+        };
+      }
+
+      const { wallet } = this.applyDeltaUnsafe({
+        userId: uid,
+        currency: 'coins',
+        delta: winAmount,
+        reason: 'game_win:rsg-crash',
+        refType: 'crash_bet',
+        refId: `${current.betId}:cashout`,
+        actorUserId: uid,
+        idempotencyKey: `${current.betId}:cashout`,
+        seedCoins: params.seedCoins,
+        seedDiamonds: params.seedDiamonds,
+        meta: {
+          roundId: rid,
+          betAmount: current.betAmount,
+          multiplier: safeMult,
+          winAmount,
+        },
+      });
+
+      const updated: CrashBetRecord = {
+        ...current,
+        status: 'cashed',
+        cashoutMult: safeMult,
+        winAmount,
+        settledAt: now,
+      };
+      return { ok: true, alreadyCashed: false, bet: updated, winAmount, multiplier: safeMult, wallet };
+    });
+  }
+
+  /**
+   * Atomically settles the crashed round and marks all remaining active/locked bets as 'crashed'.
+   */
+  public settleCrashRoundAtomic(
+    roundId: number,
+    finalCrashAt: number,
+    settledAtMs = Date.now(),
+    fairness?: { serverSeed?: string | null; serverSeedHash?: string | null; clientSeed?: string | null }
+  ): CrashBetRecord[] {
+    return this.runTransaction(() => {
+      const rid = Math.floor(Number(roundId));
+      const now = Math.floor(settledAtMs);
+      this.db
+        .prepare(
+          `INSERT INTO crash_rounds (round_id, phase, engine_state, crash_at, server_seed, server_seed_hash, client_seed, started_at, settled_at)
+           VALUES (?, 'crash', 'SETTLED', ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(round_id) DO UPDATE SET
+             phase = 'crash',
+             engine_state = 'SETTLED',
+             crash_at = excluded.crash_at,
+             server_seed = COALESCE(excluded.server_seed, crash_rounds.server_seed),
+             server_seed_hash = COALESCE(excluded.server_seed_hash, crash_rounds.server_seed_hash),
+             client_seed = COALESCE(excluded.client_seed, crash_rounds.client_seed),
+             settled_at = excluded.settled_at`
+        )
+        .run(
+          rid,
+          Number(finalCrashAt),
+          fairness?.serverSeed ?? null,
+          fairness?.serverSeedHash ?? null,
+          fairness?.clientSeed ?? null,
+          now,
+          now
+        );
+
+      const losersRows = this.db
+        .prepare("SELECT * FROM crash_bets WHERE round_id = ? AND status IN ('locked', 'active')")
+        .all(rid);
+
+      if (losersRows.length > 0) {
+        this.db
+          .prepare(
+            "UPDATE crash_bets SET status = 'crashed', win_amount = 0, settled_at = ? WHERE round_id = ? AND status IN ('locked', 'active')"
+          )
+          .run(now, rid);
+      }
+
+      return losersRows.map((r) => ({
+        ...this.mapCrashBetRow(r),
+        status: 'crashed' as const,
+        winAmount: 0,
+        settledAt: now,
+      }));
+    });
+  }
+
+  /**
+   * On server restart, refund any orphaned locked/active Crash bets from interrupted rounds
+   * so no player ever loses coins due to a server crash/deploy.
+   */
+  public recoverOrphanedCrashBets(): Array<{ bet: CrashBetRecord; wallet: WalletRecord }> {
+    return this.runTransaction(() => {
+      const orphanedRows = this.db
+        .prepare("SELECT * FROM crash_bets WHERE status IN ('locked', 'active')")
+        .all();
+      const refunded: Array<{ bet: CrashBetRecord; wallet: WalletRecord }> = [];
+      const now = Date.now();
+      for (const r of orphanedRows) {
+        const b = this.mapCrashBetRow(r);
+        this.db
+          .prepare("UPDATE crash_bets SET status = 'cancelled', settled_at = ? WHERE bet_id = ? AND status IN ('locked', 'active')")
+          .run(now, b.betId);
+        const { wallet } = this.applyDeltaUnsafe({
+          userId: b.userId,
+          currency: 'coins',
+          delta: b.betAmount,
+          reason: 'game_refund:rsg-crash:recovery',
+          refType: 'crash_bet',
+          refId: `${b.betId}:recovery`,
+          actorUserId: b.userId,
+          idempotencyKey: `credit:${b.betId}:recovery`,
+          meta: { roundId: b.roundId, reason: 'server_restart_recovery' },
+        });
+        refunded.push({ bet: { ...b, status: 'cancelled', settledAt: now }, wallet });
+      }
+      return refunded;
+    });
+  }
+
+  public getCoinflipRound(userId: number): CoinflipRoundRecord | null {
+    const uid = Math.floor(Number(userId));
+    if (!Number.isFinite(uid) || uid <= 0) return null;
+    const row = this.db.prepare('SELECT * FROM coinflip_rounds WHERE user_id = ?').get(uid);
+    if (!row) return null;
+    let hist: Array<'heads' | 'tails'> = [];
+    try {
+      hist = JSON.parse(String(row.hist_json || '[]'));
+    } catch {}
+    return {
+      userId: uid,
+      roundId: String(row.round_id),
+      betAmount: Math.max(0, Math.floor(Number(row.bet_amount || 0))),
+      streak: Math.max(0, Math.floor(Number(row.streak || 0))),
+      hist,
+      active: Number(row.active) === 1,
+      createdAt: Number(row.created_at || Date.now()),
+    };
+  }
+
+  public saveCoinflipRound(round: CoinflipRoundRecord): void {
+    const uid = Math.floor(Number(round.userId));
+    if (!Number.isFinite(uid) || uid <= 0) return;
+    this.db
+      .prepare(
+        `INSERT INTO coinflip_rounds (user_id, round_id, bet_amount, streak, hist_json, active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           round_id = excluded.round_id,
+           bet_amount = excluded.bet_amount,
+           streak = excluded.streak,
+           hist_json = excluded.hist_json,
+           active = excluded.active,
+           created_at = excluded.created_at`
+      )
+      .run(
+        uid,
+        String(round.roundId),
+        Math.max(0, Math.floor(round.betAmount)),
+        Math.max(0, Math.floor(round.streak)),
+        JSON.stringify(round.hist || []),
+        round.active ? 1 : 0,
+        Math.floor(round.createdAt || Date.now())
+      );
+  }
+
+  public deleteCoinflipRound(userId: number): void {
+    const uid = Math.floor(Number(userId));
+    if (!Number.isFinite(uid) || uid <= 0) return;
+    this.db.prepare('DELETE FROM coinflip_rounds WHERE user_id = ?').run(uid);
+  }
+
+  public getAllActiveCoinflipRounds(): CoinflipRoundRecord[] {
+    const rows = this.db.prepare('SELECT * FROM coinflip_rounds WHERE active = 1').all();
+    return rows.map((row: any) => {
+      let hist: Array<'heads' | 'tails'> = [];
+      try {
+        hist = JSON.parse(String(row.hist_json || '[]'));
+      } catch {}
+      return {
+        userId: Math.floor(Number(row.user_id)),
+        roundId: String(row.round_id),
+        betAmount: Math.max(0, Math.floor(Number(row.bet_amount || 0))),
+        streak: Math.max(0, Math.floor(Number(row.streak || 0))),
+        hist,
+        active: Number(row.active) === 1,
+        createdAt: Number(row.created_at || Date.now()),
+      };
+    });
   }
 }
 

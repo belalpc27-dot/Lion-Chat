@@ -4,15 +4,21 @@
 // and are never logged or returned to clients.
 
 const CF_SFU_API_BASE = 'https://rtc.live.cloudflare.com/v1';
+const CF_GRAPHQL_ANALYTICS_URL = 'https://api.cloudflare.com/client/v4/graphql';
 const CF_HTTP_TIMEOUT_MS = 10_000;
 
-// Cloudflare Realtime free allowance is 1,000 GB/month egress; fall back cleanly to WebSocket at 900 GB.
+// Cloudflare Realtime free allowance is 1,000 GB/month egress:
+// - 850 GiB pre-limit buffer: stop starting NEW rooms on Cloudflare (drain/avoid cliff)
+// - 900 GiB hard cutoff: automatically fail over all active rooms to fallback & lock month
 export const CF_SFU_FREE_LIMIT_BYTES = 1000 * 1024 * 1024 * 1024;
+export const CF_SFU_PRE_LIMIT_BYTES = 850 * 1024 * 1024 * 1024;
 export const CF_SFU_FALLBACK_THRESHOLD_BYTES = 900 * 1024 * 1024 * 1024;
 
 // Conservative audio egress estimate per active remote subscriber pull:
 // ~24kbps Opus + RTP/SRTP/UDP/DTLS overhead ~= 34.5kbps (~4,312 bytes/sec)
 export const ESTIMATED_BYTES_PER_PULL_SEC = 4312;
+
+export type SfuTransportMode = 'cloudflare' | 'websocket';
 
 export interface SfuSessionDescription {
   type: 'offer' | 'answer';
@@ -52,26 +58,48 @@ export interface SfuSessionRecord {
 export interface SfuUsageSnapshot {
   monthKey: string;
   estimatedBytes: number;
+  apiReportedBytes?: number;
+  apiSyncedAt?: number;
+  quotaLocked?: boolean;
+  lockedReason?: string;
   updatedAt: number;
 }
 
+export interface RoomSfuState {
+  roomId: string;
+  mode: SfuTransportMode;
+  version: number;
+  reason: string;
+  updatedAt: number;
+  failureCount: number;
+}
+
 export interface SfuPublicStatus {
-  mode: 'cloudflare' | 'websocket';
+  mode: SfuTransportMode;
   configured: boolean;
   quotaExceeded: boolean;
+  preLimitReached: boolean;
+  quotaLocked: boolean;
   monthKey: string;
   estimatedBytes: number;
+  apiReportedBytes: number;
+  preLimitBytes: number;
   thresholdBytes: number;
   freeLimitBytes: number;
   percentOfThreshold: number;
   activeSessions: number;
   activePublishers: number;
   activePulls: number;
+  roomMode?: SfuTransportMode;
+  roomModeVersion?: number;
+  roomReason?: string;
 }
 
 export interface CloudflareSfuConfig {
   appId: string;
   bearerToken: string;
+  accountId?: string;
+  analyticsToken?: string;
 }
 
 export function getUtcMonthKey(nowMs = Date.now()): string {
@@ -87,12 +115,20 @@ export function readCloudflareSfuConfig(): CloudflareSfuConfig | null {
   if (!appId || !bearerToken) return null;
   // Basic allowlist validation to prevent unexpected URL path injection
   if (!/^[a-zA-Z0-9_-]{8,128}$/.test(appId)) return null;
-  return { appId, bearerToken };
+  const accountId = String(process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+  const analyticsToken = String(process.env.CLOUDFLARE_API_TOKEN || '').trim();
+  return {
+    appId,
+    bearerToken,
+    ...(accountId && /^[a-fA-F0-9]{16,64}$/.test(accountId) ? { accountId } : {}),
+    ...(analyticsToken ? { analyticsToken } : {}),
+  };
 }
 
 export interface CloudflareSfuManagerOptions {
   fetchImpl?: typeof fetch;
   onQuotaExceeded?: (status: SfuPublicStatus) => void;
+  onRoomModeChanged?: (state: RoomSfuState) => void;
   onUsageDirty?: (snapshot: SfuUsageSnapshot) => void;
   onTrackUnpublished?: (roomId: string, userId: string, trackName: string) => void;
   configGetter?: () => CloudflareSfuConfig | null;
@@ -104,6 +140,7 @@ export class CloudflareSfuManager {
   private readonly configGetter: () => CloudflareSfuConfig | null;
   private readonly apiBase: string;
   private readonly onQuotaExceeded?: (status: SfuPublicStatus) => void;
+  private readonly onRoomModeChanged?: (state: RoomSfuState) => void;
   private readonly onUsageDirty?: (snapshot: SfuUsageSnapshot) => void;
   private readonly onTrackUnpublished?: (roomId: string, userId: string, trackName: string) => void;
 
@@ -112,31 +149,60 @@ export class CloudflareSfuManager {
   private roomPublishers = new Map<string, Map<string, SfuPublishedTrack>>();
   // userId -> Set<sessionId> (for quick revoke on mute/ban/leave)
   private userSessions = new Map<string, Set<string>>();
+  // roomId -> authoritative transport consensus state
+  private roomModes = new Map<string, RoomSfuState>();
+  private delayedCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private monthKey = getUtcMonthKey();
   private estimatedBytes = 0;
+  private apiReportedBytes = 0;
+  private apiSyncedAt = 0;
+  private quotaLocked = false;
+  private lockedReason = '';
   private usageUpdatedAt = Date.now();
   private quotaNotifiedForMonth = '';
   private accountingTimer: ReturnType<typeof setInterval> | null = null;
+  private analyticsTimer: ReturnType<typeof setInterval> | null = null;
+  private globalModeVersion = 1;
 
   constructor(opts?: CloudflareSfuManagerOptions) {
     this.fetchImpl = opts?.fetchImpl || globalThis.fetch.bind(globalThis);
     this.configGetter = opts?.configGetter || readCloudflareSfuConfig;
     this.apiBase = (opts?.apiBase || CF_SFU_API_BASE).replace(/\/+$/, '');
     this.onQuotaExceeded = opts?.onQuotaExceeded;
+    this.onRoomModeChanged = opts?.onRoomModeChanged;
     this.onUsageDirty = opts?.onUsageDirty;
     this.onTrackUnpublished = opts?.onTrackUnpublished;
   }
 
   public startTimers(): void {
-    if (this.accountingTimer) return;
-    this.accountingTimer = setInterval(() => {
-      try {
-        this.tickAccountingAndCleanup();
-      } catch {}
-    }, 15_000);
-    if (typeof (this.accountingTimer as any).unref === 'function') {
-      (this.accountingTimer as any).unref();
+    if (!this.accountingTimer) {
+      this.accountingTimer = setInterval(() => {
+        try {
+          this.tickAccountingAndCleanup();
+        } catch {}
+      }, 15_000);
+      if (typeof (this.accountingTimer as any).unref === 'function') {
+        (this.accountingTimer as any).unref();
+      }
+    }
+    if (!this.analyticsTimer) {
+      this.analyticsTimer = setInterval(() => {
+        void this.syncCloudflareAnalyticsUsage();
+      }, 5 * 60_000);
+      if (typeof (this.analyticsTimer as any).unref === 'function') {
+        (this.analyticsTimer as any).unref();
+      }
+      // Run one deferred initial check after boot if analytics credentials exist
+      const cfg = this.configGetter();
+      if (cfg?.accountId && cfg?.analyticsToken) {
+        const initTimer = setTimeout(() => {
+          void this.syncCloudflareAnalyticsUsage();
+        }, 10_000);
+        if (typeof (initTimer as any).unref === 'function') {
+          (initTimer as any).unref();
+        }
+      }
     }
   }
 
@@ -145,6 +211,14 @@ export class CloudflareSfuManager {
       clearInterval(this.accountingTimer);
       this.accountingTimer = null;
     }
+    if (this.analyticsTimer) {
+      clearInterval(this.analyticsTimer);
+      this.analyticsTimer = null;
+    }
+    for (const timer of this.delayedCleanupTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.delayedCleanupTimers.clear();
   }
 
   public hydrateUsage(snapshot?: Partial<SfuUsageSnapshot> | null): void {
@@ -152,9 +226,16 @@ export class CloudflareSfuManager {
     const currentMonth = getUtcMonthKey();
     if (snapshot.monthKey === currentMonth && Number.isFinite(Number(snapshot.estimatedBytes))) {
       this.monthKey = currentMonth;
-      this.estimatedBytes = Math.max(0, Math.floor(Number(snapshot.estimatedBytes)));
-      this.usageUpdatedAt = Number(snapshot.updatedAt) || Date.now();
-      if (this.estimatedBytes >= CF_SFU_FALLBACK_THRESHOLD_BYTES) {
+      this.estimatedBytes = Math.max(this.estimatedBytes, Math.floor(Number(snapshot.estimatedBytes)));
+      if (Number.isFinite(Number(snapshot.apiReportedBytes))) {
+        this.apiReportedBytes = Math.max(this.apiReportedBytes, Math.floor(Number(snapshot.apiReportedBytes)));
+        this.estimatedBytes = Math.max(this.estimatedBytes, this.apiReportedBytes);
+      }
+      this.apiSyncedAt = Math.max(this.apiSyncedAt, Number(snapshot.apiSyncedAt) || 0);
+      this.usageUpdatedAt = Math.max(this.usageUpdatedAt, Number(snapshot.updatedAt) || Date.now());
+      if (snapshot.quotaLocked || this.estimatedBytes >= CF_SFU_FALLBACK_THRESHOLD_BYTES) {
+        this.quotaLocked = true;
+        this.lockedReason = String(snapshot.lockedReason || this.lockedReason || 'quota_threshold');
         this.quotaNotifiedForMonth = currentMonth;
       }
     }
@@ -165,6 +246,10 @@ export class CloudflareSfuManager {
     return {
       monthKey: this.monthKey,
       estimatedBytes: Math.floor(this.estimatedBytes),
+      apiReportedBytes: Math.floor(this.apiReportedBytes),
+      apiSyncedAt: this.apiSyncedAt,
+      quotaLocked: this.quotaLocked,
+      lockedReason: this.lockedReason,
       updatedAt: this.usageUpdatedAt,
     };
   }
@@ -174,9 +259,39 @@ export class CloudflareSfuManager {
     if (key !== this.monthKey) {
       this.monthKey = key;
       this.estimatedBytes = 0;
+      this.apiReportedBytes = 0;
+      this.apiSyncedAt = 0;
+      this.quotaLocked = false;
+      this.lockedReason = '';
       this.usageUpdatedAt = nowMs;
       this.quotaNotifiedForMonth = '';
+      this.roomModes.clear();
       this.onUsageDirty?.(this.getUsageSnapshot());
+    }
+  }
+
+  public lockQuotaForMonth(reason = 'quota_threshold', nowMs = Date.now()): void {
+    this.rolloverMonthIfNeeded(nowMs);
+    const alreadyNotified = this.quotaNotifiedForMonth === this.monthKey;
+    this.quotaLocked = true;
+    this.lockedReason = reason;
+    this.usageUpdatedAt = nowMs;
+    this.globalModeVersion += 1;
+
+    for (const [rId, state] of this.roomModes.entries()) {
+      if (state.mode !== 'websocket') {
+        state.mode = 'websocket';
+        state.version += 1;
+        state.reason = reason;
+        state.updatedAt = nowMs;
+        this.scheduleDelayedRoomCleanup(rId, 4_000);
+      }
+    }
+
+    this.onUsageDirty?.(this.getUsageSnapshot());
+    if (!alreadyNotified) {
+      this.quotaNotifiedForMonth = this.monthKey;
+      this.onQuotaExceeded?.(this.getPublicStatus());
     }
   }
 
@@ -186,37 +301,270 @@ export class CloudflareSfuManager {
     const prev = this.estimatedBytes;
     this.estimatedBytes = Math.max(0, Math.floor(prev + bytes));
     this.usageUpdatedAt = nowMs;
-    if (this.estimatedBytes - prev >= 1024 || this.estimatedBytes >= CF_SFU_FALLBACK_THRESHOLD_BYTES) {
+    const exceeded = this.estimatedBytes >= CF_SFU_FALLBACK_THRESHOLD_BYTES;
+    if (exceeded) {
+      this.lockQuotaForMonth('quota_threshold', nowMs);
+      return true;
+    }
+    if (this.estimatedBytes - prev >= 1024) {
       this.onUsageDirty?.(this.getUsageSnapshot());
     }
-    const exceeded = this.estimatedBytes >= CF_SFU_FALLBACK_THRESHOLD_BYTES;
-    if (exceeded && this.quotaNotifiedForMonth !== this.monthKey) {
-      this.quotaNotifiedForMonth = this.monthKey;
-      this.onQuotaExceeded?.(this.getPublicStatus());
+    return false;
+  }
+
+  /**
+   * Optional authoritative monthly egress sync from Cloudflare GraphQL Analytics API
+   * (requires CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN env vars on server).
+   * Always takes max(localEstimate, apiReportedBytes) so usage is monotonic within the UTC month.
+   */
+  public async syncCloudflareAnalyticsUsage(nowMs = Date.now()): Promise<number | null> {
+    const cfg = this.configGetter();
+    if (!cfg?.accountId || !cfg?.analyticsToken) return null;
+    this.rolloverMonthIfNeeded(nowMs);
+
+    const startOfMonthIso = `${this.monthKey}-01T00:00:00Z`;
+    const endIso = new Date(nowMs).toISOString();
+    const query = `query CallsMonthlyEgress($accountTag: string!, $start: Time!, $end: Time!) {
+      viewer {
+        accounts(filter: { accountTag: $accountTag }) {
+          callsTelemetryAdaptiveGroups(
+            limit: 100
+            filter: { datetime_geq: $start, datetime_leq: $end }
+          ) {
+            sum {
+              egressBytes
+            }
+          }
+        }
+      }
+    }`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CF_HTTP_TIMEOUT_MS);
+    try {
+      const res = await this.fetchImpl(CF_GRAPHQL_ANALYTICS_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.analyticsToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          query,
+          variables: {
+            accountTag: cfg.accountId,
+            start: startOfMonthIso,
+            end: endIso,
+          },
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) return null;
+      const json: any = await res.json().catch(() => null);
+      const groups = json?.data?.viewer?.accounts?.[0]?.callsTelemetryAdaptiveGroups;
+      if (!Array.isArray(groups)) return null;
+
+      let totalApiBytes = 0;
+      for (const g of groups) {
+        const b = Number(g?.sum?.egressBytes || 0);
+        if (Number.isFinite(b) && b > 0) totalApiBytes += b;
+      }
+      totalApiBytes = Math.floor(totalApiBytes);
+      this.apiReportedBytes = Math.max(this.apiReportedBytes, totalApiBytes);
+      this.apiSyncedAt = nowMs;
+      if (this.apiReportedBytes > this.estimatedBytes) {
+        this.estimatedBytes = this.apiReportedBytes;
+        this.usageUpdatedAt = nowMs;
+        this.onUsageDirty?.(this.getUsageSnapshot());
+      }
+      if (this.estimatedBytes >= CF_SFU_FALLBACK_THRESHOLD_BYTES) {
+        this.lockQuotaForMonth('cf_analytics_threshold', nowMs);
+      }
+      return this.apiReportedBytes;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
     }
-    return exceeded;
   }
 
   public isConfigured(): boolean {
     return this.configGetter() !== null;
   }
 
-  public isQuotaExceeded(nowMs = Date.now()): boolean {
+  public isPreLimitReached(nowMs = Date.now()): boolean {
     this.rolloverMonthIfNeeded(nowMs);
-    return this.estimatedBytes >= CF_SFU_FALLBACK_THRESHOLD_BYTES;
+    return this.quotaLocked || this.estimatedBytes >= CF_SFU_PRE_LIMIT_BYTES;
   }
 
-  public getActiveMode(): 'cloudflare' | 'websocket' {
+  public isQuotaExceeded(nowMs = Date.now()): boolean {
+    this.rolloverMonthIfNeeded(nowMs);
+    return this.quotaLocked || this.estimatedBytes >= CF_SFU_FALLBACK_THRESHOLD_BYTES;
+  }
+
+  public getActiveMode(): SfuTransportMode {
     if (!this.isConfigured() || this.isQuotaExceeded()) {
       return 'websocket';
     }
     return 'cloudflare';
   }
 
-  public getPublicStatus(): SfuPublicStatus {
+  public getRoomModeState(roomId: string | number, nowMs = Date.now()): RoomSfuState {
+    this.rolloverMonthIfNeeded(nowMs);
+    const rId = String(roomId || '').trim();
+    if (!this.isConfigured()) {
+      return {
+        roomId: rId,
+        mode: 'websocket',
+        version: this.globalModeVersion,
+        reason: 'unconfigured',
+        updatedAt: nowMs,
+        failureCount: 0,
+      };
+    }
+    if (this.isQuotaExceeded(nowMs)) {
+      const existing = rId ? this.roomModes.get(rId) : undefined;
+      if (existing && existing.mode === 'websocket') {
+        return { ...existing };
+      }
+      const next: RoomSfuState = {
+        roomId: rId,
+        mode: 'websocket',
+        version: (existing?.version || this.globalModeVersion) + 1,
+        reason: this.lockedReason || 'quota',
+        updatedAt: nowMs,
+        failureCount: existing?.failureCount || 0,
+      };
+      if (rId) this.roomModes.set(rId, next);
+      return { ...next };
+    }
+
+    if (!rId) {
+      return {
+        roomId: '',
+        mode: this.isPreLimitReached(nowMs) ? 'websocket' : 'cloudflare',
+        version: this.globalModeVersion,
+        reason: this.isPreLimitReached(nowMs) ? 'pre_limit_buffer' : 'default',
+        updatedAt: nowMs,
+        failureCount: 0,
+      };
+    }
+
+    let state = this.roomModes.get(rId);
+    if (!state) {
+      const nearLimit = this.isPreLimitReached(nowMs);
+      state = {
+        roomId: rId,
+        mode: nearLimit ? 'websocket' : 'cloudflare',
+        version: 1,
+        reason: nearLimit ? 'pre_limit_buffer' : 'default',
+        updatedAt: nowMs,
+        failureCount: 0,
+      };
+      this.roomModes.set(rId, state);
+    }
+    return { ...state };
+  }
+
+  public failoverRoom(
+    roomId: string | number,
+    reason = 'sfu_failure',
+    opts?: { graceCloseMs?: number; nowMs?: number }
+  ): RoomSfuState {
+    const nowMs = opts?.nowMs ?? Date.now();
+    this.rolloverMonthIfNeeded(nowMs);
+    const rId = String(roomId || '').trim();
+    if (!rId) {
+      return {
+        roomId: '',
+        mode: 'websocket',
+        version: this.globalModeVersion,
+        reason,
+        updatedAt: nowMs,
+        failureCount: 1,
+      };
+    }
+
+    const existing = this.roomModes.get(rId);
+    const alreadyFallback = existing?.mode === 'websocket';
+    const next: RoomSfuState = {
+      roomId: rId,
+      mode: 'websocket',
+      version: alreadyFallback ? existing!.version : (existing?.version || 1) + 1,
+      reason,
+      updatedAt: nowMs,
+      failureCount: (existing?.failureCount || 0) + 1,
+    };
+    this.roomModes.set(rId, next);
+
+    if (!alreadyFallback) {
+      const graceMs = Math.max(0, opts?.graceCloseMs ?? 4_000);
+      if (graceMs === 0) {
+        void this.closeAllRoomSessions(rId);
+      } else {
+        this.scheduleDelayedRoomCleanup(rId, graceMs);
+      }
+      this.onRoomModeChanged?.({ ...next });
+    }
+    return { ...next };
+  }
+
+  public clearRoomState(roomId: string | number): void {
+    const rId = String(roomId || '').trim();
+    if (!rId) return;
+    const t = this.delayedCleanupTimers.get(rId);
+    if (t) {
+      clearTimeout(t);
+      this.delayedCleanupTimers.delete(rId);
+    }
+    this.roomModes.delete(rId);
+    void this.closeAllRoomSessions(rId);
+  }
+
+  public recordRoomSfuError(roomId: string | number, err: any, nowMs = Date.now()): RoomSfuState {
+    const status = Number(err?.status || 0);
+    const msg = String(err?.message || '');
+    if (status === 402 || /quota|limit exceeded|billing|payment required/i.test(msg)) {
+      this.lockQuotaForMonth('cf_api_quota_error', nowMs);
+      return this.getRoomModeState(roomId, nowMs);
+    }
+    // Fail over the entire room synchronously on SFU API outage/rate-limit/auth failure so
+    // users inside the same room never split between Cloudflare and WebSocket fallback.
+    return this.failoverRoom(roomId, status ? `cf_http_${status}` : 'cf_api_error', {
+      graceCloseMs: 3_500,
+      nowMs,
+    });
+  }
+
+  private scheduleDelayedRoomCleanup(roomId: string, delayMs: number): void {
+    const existing = this.delayedCleanupTimers.get(roomId);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.delayedCleanupTimers.delete(roomId);
+      void this.closeAllRoomSessions(roomId);
+    }, delayMs);
+    if (typeof (timer as any).unref === 'function') {
+      (timer as any).unref();
+    }
+    this.delayedCleanupTimers.set(roomId, timer);
+  }
+
+  public async closeAllRoomSessions(roomId: string | number): Promise<void> {
+    const rId = String(roomId || '').trim();
+    if (!rId) return;
+    const toClose: string[] = [];
+    for (const sess of this.sessions.values()) {
+      if (sess.roomId === rId) {
+        toClose.push(sess.sessionId);
+      }
+    }
+    await Promise.all(toClose.map((sid) => this.closeSession(sid)));
+  }
+
+  public getPublicStatus(roomId?: string | number): SfuPublicStatus {
     this.rolloverMonthIfNeeded();
     const configured = this.isConfigured();
-    const quotaExceeded = this.estimatedBytes >= CF_SFU_FALLBACK_THRESHOLD_BYTES;
+    const quotaExceeded = this.isQuotaExceeded();
+    const preLimitReached = this.isPreLimitReached();
     let activePublishers = 0;
     for (const roomMap of this.roomPublishers.values()) {
       activePublishers += roomMap.size;
@@ -225,18 +573,30 @@ export class CloudflareSfuManager {
     for (const sess of this.sessions.values()) {
       activePulls += sess.subscribedTracks.size;
     }
+    const roomState = roomId !== undefined ? this.getRoomModeState(roomId) : undefined;
     return {
       mode: configured && !quotaExceeded ? 'cloudflare' : 'websocket',
       configured,
       quotaExceeded,
+      preLimitReached,
+      quotaLocked: this.quotaLocked,
       monthKey: this.monthKey,
       estimatedBytes: Math.floor(this.estimatedBytes),
+      apiReportedBytes: Math.floor(this.apiReportedBytes),
+      preLimitBytes: CF_SFU_PRE_LIMIT_BYTES,
       thresholdBytes: CF_SFU_FALLBACK_THRESHOLD_BYTES,
       freeLimitBytes: CF_SFU_FREE_LIMIT_BYTES,
       percentOfThreshold: Math.min(100, Number(((this.estimatedBytes / CF_SFU_FALLBACK_THRESHOLD_BYTES) * 100).toFixed(2))),
       activeSessions: this.sessions.size,
       activePublishers,
       activePulls,
+      ...(roomState
+        ? {
+            roomMode: roomState.mode,
+            roomModeVersion: roomState.version,
+            roomReason: roomState.reason,
+          }
+        : {}),
     };
   }
 
@@ -361,13 +721,14 @@ export class CloudflareSfuManager {
     roomId: string,
     sessionDescription?: SfuSessionDescription
   ): Promise<{ session: SfuSessionRecord; sessionDescription?: SfuSessionDescription }> {
-    if (this.getActiveMode() !== 'cloudflare') {
-      throw new Error(this.isQuotaExceeded() ? 'SFU_QUOTA_EXCEEDED' : 'SFU_NOT_CONFIGURED');
-    }
     const cleanUser = String(userId || '').trim();
     const cleanRoom = String(roomId || '').trim();
     if (!cleanUser || !cleanRoom) {
       throw new Error('INVALID_SESSION_IDENTITY');
+    }
+    const roomState = this.getRoomModeState(cleanRoom);
+    if (roomState.mode !== 'cloudflare') {
+      throw new Error(this.isQuotaExceeded() ? 'SFU_QUOTA_EXCEEDED' : `SFU_ROOM_FALLBACK:${roomState.reason}`);
     }
 
     // Cloudflare Calls SFU POST /sessions/new requires an empty body (any body triggers 400 decoding_error)
@@ -412,8 +773,9 @@ export class CloudflareSfuManager {
     requiresImmediateRenegotiation: boolean;
     rawTracks: any[];
   }> {
-    if (this.getActiveMode() !== 'cloudflare') {
-      throw new Error(this.isQuotaExceeded() ? 'SFU_QUOTA_EXCEEDED' : 'SFU_NOT_CONFIGURED');
+    const roomState = this.getRoomModeState(session.roomId);
+    if (roomState.mode !== 'cloudflare') {
+      throw new Error(this.isQuotaExceeded() ? 'SFU_QUOTA_EXCEEDED' : `SFU_ROOM_FALLBACK:${roomState.reason}`);
     }
 
     return this.runWithSessionLock(session, async () => {
@@ -485,8 +847,9 @@ export class CloudflareSfuManager {
     requiresImmediateRenegotiation: boolean;
     tracks: Array<{ mid?: string; trackName?: string; sessionId?: string; publisherUserId?: string; errorCode?: string }>;
   }> {
-    if (this.getActiveMode() !== 'cloudflare') {
-      throw new Error(this.isQuotaExceeded() ? 'SFU_QUOTA_EXCEEDED' : 'SFU_NOT_CONFIGURED');
+    const roomState = this.getRoomModeState(session.roomId);
+    if (roomState.mode !== 'cloudflare') {
+      throw new Error(this.isQuotaExceeded() ? 'SFU_QUOTA_EXCEEDED' : `SFU_ROOM_FALLBACK:${roomState.reason}`);
     }
 
     return this.runWithSessionLock(session, async () => {

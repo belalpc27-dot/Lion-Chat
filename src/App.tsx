@@ -206,10 +206,54 @@ function sanitizeCustomButtonsList(list: any[]): any[] {
   return cleaned.length > 0 ? cleaned : DEFAULT_ORIGINAL_BUTTONS;
 }
 const DEFAULT_ROOM_BACKGROUND = '/assets/aistudio/image_d579b94b.webp';
-const SearchModal = lazy(() => import('./components/SearchModal.tsx').then((m) => ({ default: m.SearchModal })));
+const loadSearchModalModule = () => import('./components/SearchModal.tsx');
+const loadMessagesScreenModule = () => import('./components/MessagesScreen.tsx');
+const loadProfileScreenModule = () => import('./components/ProfileScreen.tsx');
+const loadWalletBalanceModalModule = () => import('./components/WalletBalanceModal.tsx');
+const loadGiftSheetModule = () => import('./components/GiftSheet.tsx');
+const loadUserProfileViewModule = () => import('./components/UserProfileView.tsx');
+const loadStoreModalModule = () => import('./components/StoreModal.tsx');
+const loadRelationshipModalModule = () => import('./components/RelationshipModal.tsx');
+const loadRoomEntranceOverlayModule = () => import('./components/RoomEntranceOverlay.tsx');
+const loadFamilyPalacePageModule = () => import('./components/FamilyPalacePage.tsx');
+const loadVipCenterModalModule = () => import('./components/VipCenterModal.tsx');
+const loadRoomProfileSheetModule = () => import('./components/RoomProfileSheet.tsx');
+const loadRoomToolsModalModule = () => import('./components/RoomToolsModal.tsx');
+const loadRoomMusicModalModule = () => import('./components/RoomMusicModal.tsx');
+const loadRoomTrophyModalModule = () => import('./components/RoomTrophyModal.tsx');
+const loadLuckyBagModalModule = () => import('./components/LuckyBagModal.tsx');
+const loadShareRoomModalModule = () => import('./components/ShareRoomModal.tsx');
+const loadEditProfileScreenModule = () => import('./components/EditProfileScreen.tsx');
+const loadMomentsScreenModule = () => import('./components/MomentsScreen.tsx');
+const loadNotificationsModalModule = () => import('./components/NotificationsModal.tsx');
+
+const CORE_IDLE_CHUNK_PRELOADERS: Array<() => Promise<unknown>> = [
+  loadMessagesScreenModule,
+  loadProfileScreenModule,
+  loadMomentsScreenModule,
+  loadStoreModalModule,
+  loadGiftSheetModule,
+  loadWalletBalanceModalModule,
+  loadSearchModalModule,
+  loadRelationshipModalModule,
+  loadVipCenterModalModule,
+  loadRoomProfileSheetModule,
+  loadRoomEntranceOverlayModule,
+  loadEditProfileScreenModule,
+  loadNotificationsModalModule,
+  loadUserProfileViewModule,
+  loadFamilyPalacePageModule,
+  loadRoomToolsModalModule,
+  loadRoomMusicModalModule,
+  loadRoomTrophyModalModule,
+  loadShareRoomModalModule,
+  loadLuckyBagModalModule,
+];
+
+const SearchModal = lazy(() => loadSearchModalModule().then((m) => ({ default: m.SearchModal })));
 import { HomeScreen } from './components/HomeScreen.tsx';
-const MessagesScreen = lazy(() => import('./components/MessagesScreen.tsx').then((m) => ({ default: m.MessagesScreen })));
-const ProfileScreen = lazy(() => import('./components/ProfileScreen.tsx').then((m) => ({ default: m.ProfileScreen })));
+const MessagesScreen = lazy(() => loadMessagesScreenModule().then((m) => ({ default: m.MessagesScreen })));
+const ProfileScreen = lazy(() => loadProfileScreenModule().then((m) => ({ default: m.ProfileScreen })));
 const LoginScreen = lazy(() => import('./components/LoginScreen.tsx').then((m) => ({ default: m.LoginScreen })));
 import { RoomAudioSfuClient, detectOpusWebCodecsSupport } from './utils/roomAudioSfu.ts';
 import { CloudflareRoomAudioClient, type SfuPublisherInfo } from './utils/cloudflareRoomAudio.ts';
@@ -256,15 +300,15 @@ import {
   GooglePopupAuthResult,
 } from './firebase.ts';
 import { BottomNavMedallion } from './components/RoyalPalaceDecor.tsx';
-const WalletBalanceModal = lazy(() => import('./components/WalletBalanceModal.tsx').then((m) => ({ default: m.WalletBalanceModal })));
+const WalletBalanceModal = lazy(() => loadWalletBalanceModalModule().then((m) => ({ default: m.WalletBalanceModal })));
 const RechargeAgencyModal = lazy(() => import('./components/RechargeAgencyModal.tsx').then((m) => ({ default: m.RechargeAgencyModal })));
-const GiftSheet = lazy(() => import('./components/GiftSheet.tsx').then((m) => ({ default: m.GiftSheet })));
+const GiftSheet = lazy(() => loadGiftSheetModule().then((m) => ({ default: m.GiftSheet })));
 import { GiftItem, RoomParticipant, GIFTS_CATALOG } from './data/giftsCatalog.ts';
 import { GiftSvgArt, GiftImpactEffectSvg, GiftEffectType, preloadLuckyVisualAssets } from './components/GiftSvgArt.tsx';
 import type { ActiveGiftShowcase } from './components/GiftFullScreenShowcase.tsx';
 const GiftFullScreenShowcase = lazy(() => import('./components/GiftFullScreenShowcase.tsx').then((m) => ({ default: m.GiftFullScreenShowcase })));
 import { CoinEmblem3D } from './components/CoinEmblem3D.tsx';
-const UserProfileView = lazy(() => import('./components/UserProfileView.tsx').then((m) => ({ default: m.UserProfileView })));
+const UserProfileView = lazy(() => loadUserProfileViewModule().then((m) => ({ default: m.UserProfileView })));
 import { SvgEmojiDisplay } from './components/SvgEmojiDisplay.tsx';
 import {
   DEFAULT_UNIFIED_FLUENT_EMOJIS,
@@ -291,8 +335,8 @@ import {
   pushRoomFlyingGiftsBatchHud,
   clearRoomGiftHud,
 } from './components/RoomGiftHudLayer.tsx';
-const StoreModal = lazy(() => import('./components/StoreModal.tsx').then((m) => ({ default: m.StoreModal })));
-const RelationshipModal = lazy(() => import('./components/RelationshipModal.tsx').then((m) => ({ default: m.RelationshipModal })));
+const StoreModal = lazy(() => loadStoreModalModule().then((m) => ({ default: m.StoreModal })));
+const RelationshipModal = lazy(() => loadRelationshipModalModule().then((m) => ({ default: m.RelationshipModal })));
 import {
   RelationshipEnvelopeArt,
   RelationshipRingArt,
@@ -306,11 +350,11 @@ import { ChatBubbleArtwork } from './components/ChatBubbleArtwork.tsx';
 import { RoomChatMessageRow, ResolvedChatBadge, ResolvedChatFamily } from './components/RoomChatMessageRow.tsx';
 import { FrameOverlay, AvatarWithFrame } from './components/AvatarWithFrame.tsx';
 import type { ActiveRoomEntrance } from './components/RoomEntranceOverlay.tsx';
-const RoomEntranceOverlay = lazy(() => import('./components/RoomEntranceOverlay.tsx').then((m) => ({ default: m.RoomEntranceOverlay })));
+const RoomEntranceOverlay = lazy(() => loadRoomEntranceOverlayModule().then((m) => ({ default: m.RoomEntranceOverlay })));
 const RoomPrivateChatSheet = lazy(() => import('./components/RoomPrivateChatSheet.tsx').then((m) => ({ default: m.RoomPrivateChatSheet })));
 import { getStoreEntranceById, getStoreBackgroundById, getStoreFrameById, StoreEntranceItem } from './data/storeCatalog.ts';
-const FamilyPalacePage = lazy(() => import('./components/FamilyPalacePage.tsx').then((m) => ({ default: m.FamilyPalacePage })));
-const VipCenterModal = lazy(() => import('./components/VipCenterModal.tsx').then((m) => ({ default: m.VipCenterModal })));
+const FamilyPalacePage = lazy(() => loadFamilyPalacePageModule().then((m) => ({ default: m.FamilyPalacePage })));
+const VipCenterModal = lazy(() => loadVipCenterModalModule().then((m) => ({ default: m.VipCenterModal })));
 import { VipBadgeChip } from './components/VipBadgeChip.tsx';
 import { VipMicRing } from './components/VipMicRing.tsx';
 import { LevelBadgeChip } from './components/LevelBadgeChip.tsx';
@@ -324,11 +368,11 @@ import { setUserVoiceLevel, clearUserVoiceLevel } from './utils/voiceLevelStore.
 import { getWebSocketServerUrl } from './utils/capacitorOrigin.ts';
 import type { RoomProfileTab } from './components/RoomProfileSheet.tsx';
 import { SwipeBottomSheet } from './components/SwipeBottomSheet.tsx';
-const RoomProfileSheet = lazy(() => import('./components/RoomProfileSheet.tsx').then((m) => ({ default: m.RoomProfileSheet })));
-const RoomToolsModal = lazy(() => import('./components/RoomToolsModal.tsx').then((m) => ({ default: m.RoomToolsModal })));
-const FloatingMusicDisc = lazy(() => import('./components/RoomMusicModal.tsx').then((m) => ({ default: m.FloatingMusicDisc })));
-const RoomMusicModal = lazy(() => import('./components/RoomMusicModal.tsx').then((m) => ({ default: m.RoomMusicModal })));
-const RoomTrophyModal = lazy(() => import('./components/RoomTrophyModal.tsx').then((m) => ({ default: m.RoomTrophyModal })));
+const RoomProfileSheet = lazy(() => loadRoomProfileSheetModule().then((m) => ({ default: m.RoomProfileSheet })));
+const RoomToolsModal = lazy(() => loadRoomToolsModalModule().then((m) => ({ default: m.RoomToolsModal })));
+const FloatingMusicDisc = lazy(() => loadRoomMusicModalModule().then((m) => ({ default: m.FloatingMusicDisc })));
+const RoomMusicModal = lazy(() => loadRoomMusicModalModule().then((m) => ({ default: m.RoomMusicModal })));
+const RoomTrophyModal = lazy(() => loadRoomTrophyModalModule().then((m) => ({ default: m.RoomTrophyModal })));
 import { RoomPkBanner } from './components/RoomPkBanner.tsx';
 const RoomRocketModal = lazy(() => import('./components/RoomRocketModal.tsx').then((m) => ({ default: m.RoomRocketModal })));
 const RoomRocketExplosionOverlay = lazy(() => import('./components/RoomRocketExplosionOverlay.tsx').then((m) => ({ default: m.RoomRocketExplosionOverlay })));
@@ -343,17 +387,17 @@ import {
 } from './data/rocketCatalog.ts';
 import { LuckyBagArtwork } from './components/LuckyBagArtwork.tsx';
 import { GlobalLuckyBagBanner } from './components/GlobalLuckyBagBanner.tsx';
-const LuckyBagSendModal = lazy(() => import('./components/LuckyBagModal.tsx').then((m) => ({ default: m.LuckyBagSendModal })));
-const LuckyBagClaimModal = lazy(() => import('./components/LuckyBagModal.tsx').then((m) => ({ default: m.LuckyBagClaimModal })));
+const LuckyBagSendModal = lazy(() => loadLuckyBagModalModule().then((m) => ({ default: m.LuckyBagSendModal })));
+const LuckyBagClaimModal = lazy(() => loadLuckyBagModalModule().then((m) => ({ default: m.LuckyBagClaimModal })));
 import { PrivateLuckyBagMessageCard, PrivateLuckyBagSendModal, PrivateLuckyBagOpenModal } from './components/PrivateLuckyBagModals.tsx';
 import type { ShareFriendEntry } from './components/ShareRoomModal.tsx';
-const ShareRoomModal = lazy(() => import('./components/ShareRoomModal.tsx').then((m) => ({ default: m.ShareRoomModal })));
+const ShareRoomModal = lazy(() => loadShareRoomModalModule().then((m) => ({ default: m.ShareRoomModal })));
 import { resolveFamilyImageSrc } from './utils/familyImages.ts';
 import { evaluateUserHonorMedals, getMedalTierArtwork, HONOR_MEDALS_CATALOG } from './data/honorMedalsCatalog.ts';
 import { HonorMedalEmblem } from './components/HonorMedalEmblem.tsx';
-const EditProfileScreen = lazy(() => import('./components/EditProfileScreen.tsx').then((m) => ({ default: m.EditProfileScreen })));
-const MomentsScreen = lazy(() => import('./components/MomentsScreen.tsx').then((m) => ({ default: m.MomentsScreen })));
-const NotificationsModal = lazy(() => import('./components/NotificationsModal.tsx').then((m) => ({ default: m.NotificationsModal })));
+const EditProfileScreen = lazy(() => loadEditProfileScreenModule().then((m) => ({ default: m.EditProfileScreen })));
+const MomentsScreen = lazy(() => loadMomentsScreenModule().then((m) => ({ default: m.MomentsScreen })));
+const NotificationsModal = lazy(() => loadNotificationsModalModule().then((m) => ({ default: m.NotificationsModal })));
 const ReportModal = lazy(() => import('./components/ReportModal.tsx').then((m) => ({ default: m.ReportModal })));
 const ReferralModal = lazy(() => import('./components/ReferralModal.tsx').then((m) => ({ default: m.ReferralModal })));
 const RoomGroupGamesModal = lazy(() => import('./components/RoomGroupGamesModal.tsx').then((m) => ({ default: m.RoomGroupGamesModal })));
@@ -750,6 +794,72 @@ const saveActiveTabSession = (loggedIn: boolean, userObj: User | null) => {
       localStorage.removeItem('is_logged_in');
       localStorage.removeItem('current_user');
     }
+  } catch (_) {}
+};
+
+const ACTIVE_ROOM_SESSION_STORAGE_KEY = 'lion_active_room_session_v1';
+
+interface StoredRoomSession {
+  roomId: number;
+  userId: string;
+  sessionId?: string;
+  room: Room;
+  isMinimized?: boolean;
+  savedAt: number;
+  updatedAt: number;
+}
+
+const loadStoredRoomSession = (expectedUserId?: string | number): StoredRoomSession | null => {
+  try {
+    const raw = localStorage.getItem(ACTIVE_ROOM_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredRoomSession;
+    if (!parsed || !parsed.roomId || !parsed.userId || !parsed.room) return null;
+    if (expectedUserId !== undefined && expectedUserId !== null && String(parsed.userId) !== String(expectedUserId)) {
+      return null;
+    }
+    // Ignore sessions older than 6 hours client-side as well (server enforces authoritative TTL)
+    if (Date.now() - Number(parsed.updatedAt || parsed.savedAt || 0) > 6 * 60 * 60 * 1000) {
+      localStorage.removeItem(ACTIVE_ROOM_SESSION_STORAGE_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+};
+
+const saveStoredRoomSession = (
+  userId: string | number | undefined,
+  room: Room | null,
+  opts?: { sessionId?: string; isMinimized?: boolean }
+) => {
+  try {
+    if (!userId || Number(userId) <= 0 || !room?.id) return;
+    const prev = loadStoredRoomSession(userId);
+    const sameRoom = Boolean(prev && Number(prev.roomId) === Number(room.id));
+    const now = Date.now();
+    const record: StoredRoomSession = {
+      roomId: Number(room.id),
+      userId: String(userId),
+      sessionId: opts?.sessionId || (sameRoom ? prev?.sessionId : undefined),
+      room,
+      isMinimized:
+        typeof opts?.isMinimized === 'boolean'
+          ? opts.isMinimized
+          : sameRoom
+            ? Boolean(prev?.isMinimized)
+            : false,
+      savedAt: sameRoom && prev?.savedAt ? prev.savedAt : now,
+      updatedAt: now,
+    };
+    localStorage.setItem(ACTIVE_ROOM_SESSION_STORAGE_KEY, JSON.stringify(record));
+  } catch (_) {}
+};
+
+const clearStoredRoomSession = () => {
+  try {
+    localStorage.removeItem(ACTIVE_ROOM_SESSION_STORAGE_KEY);
   } catch (_) {}
 };
 
@@ -1456,6 +1566,23 @@ export default function App() {
     }
   };
 
+  // Applies authoritative server-confirmed RSG wallet updates locally without firing POST /api/registered-users
+  const handleRsgWalletSynced = (balance: number, walletVersion?: number) => {
+    const baseUser = userRef.current || user;
+    if (!baseUser) return;
+    const safeBal = Math.max(0, Math.floor(balance));
+    const now = getNextMonotonicTs(0);
+    const unifiedUser = {
+      ...syncUnifiedBalance(baseUser, safeBal),
+      ...(typeof walletVersion === 'number' && walletVersion > 0 ? { walletVersion } : {}),
+      updatedAt: now,
+    } as User & { updatedAt?: number; walletVersion?: number };
+    userRef.current = unifiedUser;
+    setUser(unifiedUser);
+    saveActiveTabSession(true, unifiedUser);
+    applyLocalRegisteredUserUpdate(unifiedUser);
+  };
+
   const handleUpdateRooms = (newRooms: Room[]) => {
     const prevRooms = roomsRef.current || rooms;
     setRooms(newRooms);
@@ -1822,11 +1949,24 @@ export default function App() {
     }
   };
 
-  const handleEnterRoom = async (room: Room, suppliedPasscode?: string) => {
+  const activeRoomSessionIdRef = useRef<string | undefined>(undefined);
+  const roomSessionRecoveryCheckedUserRef = useRef<string>('');
+  const roomSessionRecoveryInFlightRef = useRef<boolean>(false);
+  const roomReconnectSyncInFlightRef = useRef<boolean>(false);
+  const lastRoomRecoverySyncAtRef = useRef<number>(0);
+
+  const handleEnterRoom = async (
+    room: Room,
+    suppliedPasscode?: string,
+    opts?: { isReconnect?: boolean; sessionId?: string; isMinimized?: boolean; silent?: boolean }
+  ) => {
+    const isReconnect = Boolean(opts?.isReconnect);
     roomAudioSfuRef.current?.resumePlayback().catch(() => {});
     cloudflareAudioRef.current?.resumePlayback();
     if (isBrowserOffline()) {
-      dispatchAppToast('أنت غير متصل بالإنترنت — يتطلب دخول الغرفة الصوتية اتصالاً بالشبكة', 'error');
+      if (!isReconnect) {
+        dispatchAppToast('أنت غير متصل بالإنترنت — يتطلب دخول الغرفة الصوتية اتصالاً بالشبكة', 'error');
+      }
       return;
     }
     const isLocked = lockedRoomIds.includes(room.id);
@@ -1882,8 +2022,13 @@ export default function App() {
       fetch(`/api/rooms/${prevRoom.id}/leave`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: userRef.current?.id || user.id })
+        body: JSON.stringify({
+          userId: userRef.current?.id || user.id,
+          reason: 'switch',
+          sessionId: activeRoomSessionIdRef.current
+        })
       }).catch(() => {});
+      activeRoomSessionIdRef.current = undefined;
     }
 
     // Reset transient room states immediately before loading target room so two rooms never leak into each other
@@ -1929,13 +2074,23 @@ export default function App() {
       setIsSpeaking(false);
     }
 
-    const isInitialRoomEntry = !prevRoom || isSwitchingDifferentRoom;
+    const isInitialRoomEntry = !isReconnect && (!prevRoom || isSwitchingDifferentRoom);
     setLoadingRoomName(room.name);
-    setIsRoomLoading(true);
+    if (!opts?.silent) {
+      setIsRoomLoading(true);
+    }
     activeRoomRef.current = room;
     setActiveRoom(room);
-    isRoomMinimizedRef.current = false;
-    setIsRoomMinimized(false);
+    const nextMinimized = Boolean(opts?.isMinimized);
+    isRoomMinimizedRef.current = nextMinimized;
+    setIsRoomMinimized(nextMinimized);
+    if (opts?.sessionId) {
+      activeRoomSessionIdRef.current = opts.sessionId;
+    }
+    saveStoredRoomSession(userRef.current?.id || user.id, room, {
+      sessionId: activeRoomSessionIdRef.current,
+      isMinimized: nextMinimized,
+    });
 
     if (isInitialRoomEntry) {
       roomEntranceQueueRef.current = [];
@@ -1962,13 +2117,29 @@ export default function App() {
             user: currentUserObj,
             roomMeta: { background: room.background },
             triggerEntrance: isInitialRoomEntry,
+            isReconnect,
+            isMinimized: nextMinimized,
+            ...(activeRoomSessionIdRef.current ? { sessionId: activeRoomSessionIdRef.current } : {}),
             ...(suppliedPasscode ? { passcode: suppliedPasscode } : {})
           })
         }, 15000),
-        new Promise((resolve) => setTimeout(resolve, 1100))
+        new Promise((resolve) => setTimeout(resolve, isReconnect ? 180 : 1100))
       ]);
+      if (res.status === 404 && isReconnect) {
+        clearStoredRoomSession();
+        activeRoomSessionIdRef.current = undefined;
+        activeRoomRef.current = null;
+        setActiveRoom(null);
+        setIsRoomLoading(false);
+        dispatchAppToast('الغرفة السابقة لم تعد موجودة أو تم حذفها', 'info');
+        return;
+      }
       if (res.status === 403 && (res.headers.get('content-type') || '').includes('application/json')) {
         const errData = await res.json().catch(() => null);
+        if (!errData?.requiresPasscode) {
+          clearStoredRoomSession();
+          activeRoomSessionIdRef.current = undefined;
+        }
         activeRoomRef.current = null;
         setActiveRoom(null);
         setIsRoomLoading(false);
@@ -1990,7 +2161,18 @@ export default function App() {
         setPasscodePromptRoom(null);
         setPasscodeInput('');
         setPasscodeError('');
+        if (data?.sessionId) {
+          activeRoomSessionIdRef.current = String(data.sessionId);
+        }
+        const resolvedServerRoom = data?.room ? { ...room, ...data.room } : room;
+        saveStoredRoomSession(currentUserObj?.id, resolvedServerRoom, {
+          sessionId: activeRoomSessionIdRef.current,
+          isMinimized: isRoomMinimizedRef.current,
+        });
         if (activeRoomRef.current && String(activeRoomRef.current.id) === String(room.id)) {
+          if (data?.room) {
+            setActiveRoom(prev => prev && String(prev.id) === String(room.id) ? { ...prev, ...data.room } : prev);
+          }
           if (data.detail) {
             if (data.detail.background !== undefined) {
               setActiveRoom(prev => prev && String(prev.id) === String(room.id) ? { ...prev, background: data.detail.background } : prev);
@@ -2025,7 +2207,7 @@ export default function App() {
       }
     } catch (err) {
       console.error("Error joining/pre-fetching room details:", err);
-      if (isBrowserOffline()) {
+      if (isBrowserOffline() && !isReconnect) {
         activeRoomRef.current = null;
         setActiveRoom(null);
         setIsRoomLoading(false);
@@ -2437,6 +2619,61 @@ export default function App() {
     }
     preloadSvgaEntity(tierCfg.bannerSvgaUrl);
   }, [Boolean(roomRocketState), roomRocketState?.pendingLevel, roomRocketState?.level]);
+
+  // Sequentially prewarm core lazy screen/modal chunks during idle time after boot settles
+  // so first tap opens smoothly without blocking initial render or fetching heavy games/media.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (typeof navigator !== 'undefined') {
+      if (navigator.onLine === false) return;
+      const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+      if (conn?.saveData) return;
+    }
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    let idleId: number | null = null;
+    let idx = 0;
+
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const scheduleNext = (delayMs: number) => {
+      if (cancelled || idx >= CORE_IDLE_CHUNK_PRELOADERS.length) return;
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (cancelled) return;
+        const runLoad = () => {
+          idleId = null;
+          if (cancelled || idx >= CORE_IDLE_CHUNK_PRELOADERS.length) return;
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          const loader = CORE_IDLE_CHUNK_PRELOADERS[idx++];
+          loader()
+            .catch(() => {})
+            .finally(() => {
+              scheduleNext(650);
+            });
+        };
+        if (typeof win.requestIdleCallback === 'function') {
+          idleId = win.requestIdleCallback(runLoad, { timeout: 2000 });
+        } else {
+          runLoad();
+        }
+      }, delayMs);
+    };
+
+    scheduleNext(1800);
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+    };
+  }, []);
 
   // --- Lucky Bag (حقيبة الحظ) State & Real-Time Handlers ---
   const [roomLuckyBags, setRoomLuckyBags] = useState<RoomLuckyBag[]>([]);
@@ -6638,6 +6875,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    clearStoredRoomSession();
     if (activeRoomRef.current) {
       handleLeaveSeat();
       const leavingRoomId = activeRoomRef.current.id;
@@ -6645,9 +6883,15 @@ export default function App() {
       fetch(`/api/rooms/${leavingRoomId}/leave`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: leavingUserId })
+        body: JSON.stringify({
+          userId: leavingUserId,
+          reason: 'logout',
+          sessionId: activeRoomSessionIdRef.current
+        })
       }).catch(() => {});
     }
+    activeRoomSessionIdRef.current = undefined;
+    roomSessionRecoveryCheckedUserRef.current = '';
     clearAuthToken();
     try { localStorage.setItem('lion_explicit_logout', 'true'); } catch {}
     fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
@@ -7615,11 +7859,15 @@ export default function App() {
           method: 'POST',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ user: curUser })
+          body: JSON.stringify({ user: curUser, isMinimized: isRoomMinimizedRef.current })
         }, 4000);
         if (!res.ok || !active) return;
         const data = await res.json();
         if (!active || !data) return;
+        saveStoredRoomSession(curUser.id, curRoom, {
+          sessionId: activeRoomSessionIdRef.current,
+          isMinimized: isRoomMinimizedRef.current,
+        });
         if (data.roomCounts && typeof data.roomCounts === 'object') {
           setLiveRoomCounts(prev => (isSameCounts(prev, data.roomCounts) ? prev : data.roomCounts));
         }
@@ -7658,6 +7906,147 @@ export default function App() {
       window.removeEventListener('focus', onResume);
     };
   }, [activeRoom?.id, isLoggedIn, user?.id]);
+
+  // Keep persisted minimized flag in sync so restoring a minimized room preserves user view
+  useEffect(() => {
+    if (!activeRoom?.id || !user?.id) return;
+    saveStoredRoomSession(user.id, activeRoom, {
+      sessionId: activeRoomSessionIdRef.current,
+      isMinimized: isRoomMinimized,
+    });
+  }, [activeRoom?.id, isRoomMinimized, user?.id]);
+
+  // Automatic authoritative room session recovery after app reopen / OS kill / background reload / reboot
+  useEffect(() => {
+    if (!isLoggedIn || !user?.id || Number(user.id) <= 0) return;
+    const uidStr = String(user.id);
+    if (activeRoom || roomSessionRecoveryCheckedUserRef.current === uidStr) return;
+
+    let cancelled = false;
+    let authRetryCount = 0;
+    let retryTimer: number | null = null;
+    const scheduleAuthRetry = () => {
+      if (cancelled || activeRoomRef.current || authRetryCount >= 6) return;
+      authRetryCount += 1;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        void attemptRecoverRoomSession();
+      }, 1200);
+    };
+
+    const attemptRecoverRoomSession = async () => {
+      if (cancelled || activeRoomRef.current || roomSessionRecoveryInFlightRef.current) return;
+      if (explicitlyLeftRoomIdRef.current !== null) return;
+      if (isBrowserOffline()) return;
+
+      const token = getAuthToken();
+      if (!token) {
+        // Wait until auth token finishes hydrating before marking checked
+        scheduleAuthRetry();
+        return;
+      }
+
+      roomSessionRecoveryInFlightRef.current = true;
+      const localSaved = loadStoredRoomSession(uidStr);
+      try {
+        const res = await fetchWithTimeout(`/api/rooms/session/current?userId=${encodeURIComponent(uidStr)}`, {
+          method: 'GET',
+          cache: 'no-store',
+          headers: getAuthHeaders(),
+        }, 8000);
+
+        if (cancelled || activeRoomRef.current) return;
+        if (res.status === 401 || res.status === 403) {
+          // Do not wipe local session on transient auth race; retry briefly while token refreshes
+          scheduleAuthRetry();
+          return;
+        }
+        if (!res.ok) return;
+
+        const data = await res.json().catch(() => null);
+        if (!data || cancelled) return;
+
+        roomSessionRecoveryCheckedUserRef.current = uidStr;
+
+        if (data.roomCounts && typeof data.roomCounts === 'object') {
+          setLiveRoomCounts(prev => (isSameCounts(prev, data.roomCounts) ? prev : data.roomCounts));
+        }
+
+        // Ensure owner's own room is immediately present in local rooms list so Home never asks to create a new room
+        if (data.ownedRoom && data.ownedRoom.id) {
+          setRooms(prev => {
+            const exists = prev.some(r => String(r.id) === String(data.ownedRoom.id));
+            return exists
+              ? prev.map(r => (String(r.id) === String(data.ownedRoom.id) ? { ...r, ...data.ownedRoom } : r))
+              : [data.ownedRoom, ...prev];
+          });
+        }
+
+        if (data.canRecover && data.room && !activeRoomRef.current) {
+          const recoveredRoom = data.room as Room;
+          const recoveredSessionId = data.session?.sessionId ? String(data.session.sessionId) : localSaved?.sessionId;
+          const recoveredMinimized =
+            typeof data.session?.isMinimized === 'boolean'
+              ? data.session.isMinimized
+              : Boolean(localSaved?.isMinimized);
+
+          setRooms(prev => {
+            const exists = prev.some(r => String(r.id) === String(recoveredRoom.id));
+            return exists
+              ? prev.map(r => (String(r.id) === String(recoveredRoom.id) ? { ...r, ...recoveredRoom } : r))
+              : [recoveredRoom, ...prev];
+          });
+
+          await handleEnterRoom(recoveredRoom, undefined, {
+            isReconnect: true,
+            sessionId: recoveredSessionId,
+            isMinimized: recoveredMinimized,
+            silent: true,
+          });
+          if (!cancelled) {
+            dispatchAppToast(`تمت استعادة غرفتك السابقة (${recoveredRoom.name})`, 'success');
+          }
+          return;
+        }
+
+        // Server authoritatively says no recoverable session exists
+        if (localSaved) {
+          clearStoredRoomSession();
+          activeRoomSessionIdRef.current = undefined;
+          if (data.reason === 'room_deleted') {
+            dispatchAppToast('الغرفة السابقة لم تعد موجودة أو تم حذفها', 'info');
+          }
+        }
+      } catch {
+        // Transient network failure: keep local session intact and retry when back online
+      } finally {
+        roomSessionRecoveryInFlightRef.current = false;
+      }
+    };
+
+    const startTimer = window.setTimeout(() => {
+      void attemptRecoverRoomSession();
+    }, 350);
+
+    const onRetryRecover = () => {
+      if (document.visibilityState === 'visible' && !activeRoomRef.current) {
+        void attemptRecoverRoomSession();
+      }
+    };
+    window.addEventListener('online', onRetryRecover);
+    window.addEventListener('lion-reconnected', onRetryRecover);
+    document.addEventListener('visibilitychange', onRetryRecover);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(startTimer);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      window.removeEventListener('online', onRetryRecover);
+      window.removeEventListener('lion-reconnected', onRetryRecover);
+      document.removeEventListener('visibilitychange', onRetryRecover);
+    };
+  }, [isLoggedIn, user?.id, activeRoom]);
 
   // Fast lightweight Ludo sync fallback while match drawer is open so opponent dice rolls always arrive smoothly
   useEffect(() => {
@@ -8092,6 +8481,9 @@ export default function App() {
 
     if (room?.id && curUser?.id) {
       explicitlyLeftRoomIdRef.current = room.id;
+      const leavingSessionId = activeRoomSessionIdRef.current;
+      clearStoredRoomSession();
+      activeRoomSessionIdRef.current = undefined;
       const leftRoomKey = String(room.id);
       setLiveRoomCounts(prev => {
         const curCount = prev[leftRoomKey] ?? 0;
@@ -8105,7 +8497,7 @@ export default function App() {
       fetch(`/api/rooms/${room.id}/leave`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: curUser.id }),
+        body: JSON.stringify({ userId: curUser.id, reason: 'explicit', sessionId: leavingSessionId }),
         keepalive: true
       })
         .then(res => (res.ok ? res.json() : null))
@@ -8115,6 +8507,9 @@ export default function App() {
           }
         })
         .catch(() => {});
+    } else {
+      clearStoredRoomSession();
+      activeRoomSessionIdRef.current = undefined;
     }
 
     clearRoomEffects();
@@ -9073,6 +9468,10 @@ export default function App() {
   const roomAudioSfuRef = useRef<RoomAudioSfuClient | null>(null);
   const cloudflareAudioRef = useRef<CloudflareRoomAudioClient | null>(null);
   const audioTransportRef = useRef<'websocket' | 'cloudflare'>('websocket');
+  const sfuTransitionSeqRef = useRef<number>(0);
+  const sfuModeVersionRef = useRef<{ roomId: string; version: number }>({ roomId: '', version: 0 });
+  const fallbackHandoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isFallbackHandoffActiveRef = useRef<boolean>(false);
   const opusWebCodecsSupportedRef = useRef<boolean | null>(null);
   const lastSeatChangeTimeRef = useRef<number>(0);
   const lastGiftSentAtRef = useRef<number>(0);
@@ -9097,29 +9496,84 @@ export default function App() {
     setIsSpeaking(prev => (prev !== next ? next : prev));
   };
 
-  const activateWebSocketAudioFallback = () => {
+  const clearFallbackHandoffTimer = () => {
+    if (fallbackHandoffTimerRef.current) {
+      clearTimeout(fallbackHandoffTimerRef.current);
+      fallbackHandoffTimerRef.current = null;
+    }
+    isFallbackHandoffActiveRef.current = false;
+  };
+
+  const activateWebSocketAudioFallback = async (opts?: { gracefulHandoff?: boolean }) => {
     audioTransportRef.current = 'websocket';
+    roomAudioSfuRef.current?.resumePlayback().catch(() => {});
+    roomAudioSfuRef.current?.setCommunicationBoost(isNativeAndroidWebView());
+
     const activeStream = streamRef.current;
     const micTrack = activeStream ? activeStream.getAudioTracks()[0] || null : null;
-    if (activeRoomRef.current && micTrack && micTrack.enabled && isMicOnRef.current && currentSeatRef.current !== null) {
-      roomAudioSfuRef.current?.startPublishing(activeStream!).catch(() => {});
+    if (activeRoomRef.current && micTrack && micTrack.enabled && micTrack.readyState === 'live' && isMicOnRef.current && currentSeatRef.current !== null) {
+      await roomAudioSfuRef.current?.startPublishing(activeStream!, { muted: false }).catch(() => {});
+    }
+
+    const cf = cloudflareAudioRef.current;
+    if (!cf) return;
+
+    // Stop Cloudflare local mic publish ONLY AFTER WebSocket TX has started (Make-Before-Break)
+    if (opts?.gracefulHandoff && cf.isActive()) {
+      void cf.unpublish();
+      clearFallbackHandoffTimer();
+      isFallbackHandoffActiveRef.current = true;
+      fallbackHandoffTimerRef.current = setTimeout(() => {
+        fallbackHandoffTimerRef.current = null;
+        isFallbackHandoffActiveRef.current = false;
+        cf.muteAllRemoteAudio();
+        void cf.leaveRoom();
+      }, 350);
+    } else {
+      clearFallbackHandoffTimer();
+      cf.muteAllRemoteAudio();
+      void cf.leaveRoom();
     }
   };
 
-  const applyRoomSfuMode = async (mode: 'cloudflare' | 'websocket', roomId: string | number, publishers?: SfuPublisherInfo[]) => {
+  const applyRoomSfuMode = async (
+    mode: 'cloudflare' | 'websocket',
+    roomId: string | number,
+    publishers?: SfuPublisherInfo[],
+    modeVersion?: number
+  ) => {
     const rIdStr = String(roomId || '').trim();
     if (!rIdStr) return;
+
+    // Reject stale mode updates for the same room (monotonic server modeVersion)
+    if (typeof modeVersion === 'number' && modeVersion > 0) {
+      if (sfuModeVersionRef.current.roomId === rIdStr && modeVersion < sfuModeVersionRef.current.version) {
+        return;
+      }
+      sfuModeVersionRef.current = { roomId: rIdStr, version: modeVersion };
+    }
+
+    const mySeq = ++sfuTransitionSeqRef.current;
+
     if (mode === 'cloudflare' && cloudflareAudioRef.current) {
+      clearFallbackHandoffTimer();
+      // Pre-warm fallback AudioWorklets quietly in background for instant Make-Before-Break failover if needed later
+      void roomAudioSfuRef.current?.prewarmCaptureAndPlayback();
       try {
         const joined = await cloudflareAudioRef.current.joinRoom(rIdStr, publishers);
-        if (joined && activeRoomRef.current && String(activeRoomRef.current.id) === rIdStr) {
+        if (mySeq !== sfuTransitionSeqRef.current || !activeRoomRef.current || String(activeRoomRef.current.id) !== rIdStr) {
+          return;
+        }
+        if (joined) {
           audioTransportRef.current = 'cloudflare';
-          roomAudioSfuRef.current?.stopPublishing();
-          roomAudioSfuRef.current?.clearAllSpeakers();
           const activeStream = streamRef.current;
           const micTrack = activeStream ? activeStream.getAudioTracks()[0] || null : null;
-          if (micTrack && micTrack.enabled && isMicOnRef.current && currentSeatRef.current !== null) {
+          if (micTrack && micTrack.enabled && micTrack.readyState === 'live' && isMicOnRef.current && currentSeatRef.current !== null) {
             await cloudflareAudioRef.current.publishStream(activeStream!);
+          }
+          if (mySeq === sfuTransitionSeqRef.current && audioTransportRef.current === 'cloudflare') {
+            roomAudioSfuRef.current?.stopPublishing();
+            roomAudioSfuRef.current?.clearAllSpeakers();
           }
           return;
         }
@@ -9127,10 +9581,11 @@ export default function App() {
         // Fall back cleanly if cloudflare call fails
       }
     }
-    if (cloudflareAudioRef.current?.isActive()) {
-      await cloudflareAudioRef.current.leaveRoom();
-    }
-    activateWebSocketAudioFallback();
+
+    if (mySeq !== sfuTransitionSeqRef.current) return;
+    await activateWebSocketAudioFallback({
+      gracefulHandoff: Boolean(cloudflareAudioRef.current?.isActive()),
+    });
   };
 
   useEffect(() => {
@@ -9153,16 +9608,23 @@ export default function App() {
     const sfu = new RoomAudioSfuClient({
       getSocket: () => wsRef.current,
       onLocalSpeakingChange: handleLocalSpeakingUpdate,
+      onSpeakerAudioActive: (speakerId) => {
+        // Immediately silence that speaker on Cloudflare the instant WebSocket playback opens -> 0 echo / 0 double audio
+        if (isFallbackHandoffActiveRef.current) {
+          cloudflareAudioRef.current?.muteRemoteSpeaker(speakerId);
+        }
+      },
     });
     const cf = new CloudflareRoomAudioClient({
       onLocalSpeakingChange: handleLocalSpeakingUpdate,
       onFallbackToWebSocket: () => {
-        activateWebSocketAudioFallback();
+        void activateWebSocketAudioFallback({ gracefulHandoff: false });
       },
     });
     roomAudioSfuRef.current = sfu;
     cloudflareAudioRef.current = cf;
     return () => {
+      clearFallbackHandoffTimer();
       cf.destroy();
       cloudflareAudioRef.current = null;
       sfu.destroy();
@@ -9570,8 +10032,11 @@ export default function App() {
     const liveSock = wsRef.current;
     if (liveSock && liveSock.readyState === WebSocket.OPEN) {
       if (activeRoom) {
+        sfuModeVersionRef.current = { roomId: String(activeRoom.id), version: 0 };
+        clearFallbackHandoffTimer();
         roomAudioSfuRef.current?.clearAllSpeakers();
         roomAudioSfuRef.current?.resumePlayback().catch(() => {});
+        void roomAudioSfuRef.current?.prewarmCaptureAndPlayback();
         cloudflareAudioRef.current?.resumePlayback();
         liveSock.send(JSON.stringify({
           type: "join",
@@ -9600,6 +10065,9 @@ export default function App() {
           userCountry: curUser.country,
           authToken: getAuthToken() || undefined
         }));
+        clearFallbackHandoffTimer();
+        sfuTransitionSeqRef.current += 1;
+        sfuModeVersionRef.current = { roomId: '', version: 0 };
         roomAudioSfuRef.current?.stopPublishing();
         roomAudioSfuRef.current?.clearAllSpeakers();
         void cloudflareAudioRef.current?.leaveRoom();
@@ -9607,6 +10075,9 @@ export default function App() {
         setRemoteSpeakingUsers({});
       }
     } else if (!activeRoom) {
+      clearFallbackHandoffTimer();
+      sfuTransitionSeqRef.current += 1;
+      sfuModeVersionRef.current = { roomId: '', version: 0 };
       roomAudioSfuRef.current?.stopPublishing();
       roomAudioSfuRef.current?.clearAllSpeakers();
       void cloudflareAudioRef.current?.leaveRoom();
@@ -9615,18 +10086,30 @@ export default function App() {
     }
   }, [activeRoom?.id]);
 
-  // Cleanly vacate room & mic seat when closing browser tab / leaving app
+  // Soft-disconnect (NOT permanent leave!) when browser suspends tab / Android backgrounds / WebView reloads.
+  // Room membership stays recoverable for 6h and mic seat is reserved for 3m grace.
   useEffect(() => {
-    let sentUnloadLeave = false;
+    let sentUnloadDisconnect = false;
     const handleAppUnload = () => {
-      if (sentUnloadLeave) return;
+      if (sentUnloadDisconnect) return;
       const room = activeRoomRef.current;
       const curUser = userRef.current;
       if (!room?.id || !curUser?.id) return;
-      sentUnloadLeave = true;
+      sentUnloadDisconnect = true;
 
-      const payload = JSON.stringify({ userId: curUser.id });
-      const url = `/api/rooms/${room.id}/leave`;
+      const sessionId = activeRoomSessionIdRef.current;
+      saveStoredRoomSession(curUser.id, room, {
+        sessionId,
+        isMinimized: isRoomMinimizedRef.current,
+      });
+
+      const payload = JSON.stringify({
+        userId: curUser.id,
+        sessionId,
+        isMinimized: isRoomMinimizedRef.current,
+        reason: 'unload'
+      });
+      const url = `/api/rooms/${room.id}/disconnect`;
       try {
         if (navigator.sendBeacon) {
           navigator.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
@@ -9642,13 +10125,13 @@ export default function App() {
 
       try {
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'leave' }));
+          wsRef.current.send(JSON.stringify({ type: 'disconnect', reason: 'unload' }));
         }
       } catch (_) {}
     };
 
     const handlePageShow = () => {
-      sentUnloadLeave = false;
+      sentUnloadDisconnect = false;
     };
 
     window.addEventListener('pagehide', handleAppUnload);
@@ -9710,6 +10193,7 @@ export default function App() {
             userCountry: curUser.country,
             equippedFrameId: curUser.equippedFrameId ?? null,
             equippedEntranceId: curUser.equippedEntranceId ?? null,
+            isReconnect: true,
             ...(typeof opusWebCodecsSupportedRef.current === 'boolean'
               ? { supportsOpusWebCodecs: opusWebCodecsSupportedRef.current }
               : {})
@@ -9749,14 +10233,19 @@ export default function App() {
             if (data.roomId && curRoom && String(data.roomId) !== String(curRoom.id)) return;
             const targetRoomId = data.roomId || curRoom?.id;
             if (targetRoomId && (data.mode === "cloudflare" || data.mode === "websocket")) {
-              void applyRoomSfuMode(data.mode, targetRoomId, Array.isArray(data.publishers) ? data.publishers : undefined);
+              void applyRoomSfuMode(
+                data.mode,
+                targetRoomId,
+                Array.isArray(data.publishers) ? data.publishers : undefined,
+                typeof data.modeVersion === "number" ? data.modeVersion : undefined
+              );
             }
           }
 
           else if (data.type === "sfu-track-published") {
             if (data.roomId && curRoom && String(data.roomId) !== String(curRoom.id)) return;
-            if (data.publisher && audioTransportRef.current === 'cloudflare') {
-              void cloudflareAudioRef.current?.handleTrackPublished(data.publisher);
+            if (data.publisher && curRoom && cloudflareAudioRef.current?.getRoomId() === String(curRoom.id)) {
+              void cloudflareAudioRef.current.handleTrackPublished(data.publisher);
             }
           }
 
@@ -9822,6 +10311,19 @@ export default function App() {
               setRooms(prev => prev.map(r => String(r.id) === String(data.room.id) ? { ...r, ...data.room } : r));
               if (curRoom && String(curRoom.id) === String(data.room.id)) {
                 setActiveRoom(prev => prev && String(prev.id) === String(data.room.id) ? { ...prev, ...data.room } : prev);
+              }
+            }
+          }
+
+          else if (data.type === "room-deleted") {
+            const deletedRoomId = String(data.roomId || '');
+            if (deletedRoomId) {
+              setRooms(prev => prev.filter(r => String(r.id) !== deletedRoomId));
+              setFollowedRoomIds(prev => prev.filter(id => String(id) !== deletedRoomId));
+              if (curRoom && String(curRoom.id) === deletedRoomId) {
+                setActiveRoom(null);
+                setActiveRoomEntrance(null);
+                dispatchAppToast("تم إغلاق هذه الغرفة بواسطة الإدارة", "info");
               }
             }
           }
@@ -11126,12 +11628,78 @@ export default function App() {
               userAvatar: curUser.avatar,
               userLevel: curUser.level,
               userCountry: curUser.country,
+              equippedFrameId: curUser.equippedFrameId ?? null,
+              equippedEntranceId: curUser.equippedEntranceId ?? null,
+              isReconnect: true,
               ...(typeof opusWebCodecsSupportedRef.current === 'boolean'
                 ? { supportsOpusWebCodecs: opusWebCodecsSupportedRef.current }
                 : {})
             }));
           }
         } catch (_) {}
+      }
+      // Also refresh authoritative room state & audio membership via HTTP when resuming/reconnecting
+      const liveRoom = activeRoomRef.current;
+      const nowMs = Date.now();
+      if (
+        liveRoom?.id &&
+        curUser?.id &&
+        !roomReconnectSyncInFlightRef.current &&
+        nowMs - lastRoomRecoverySyncAtRef.current > 4000
+      ) {
+        roomReconnectSyncInFlightRef.current = true;
+        lastRoomRecoverySyncAtRef.current = nowMs;
+        fetchWithTimeout(`/api/rooms/${liveRoom.id}/join`, {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            user: curUser,
+            roomMeta: { background: liveRoom.background },
+            triggerEntrance: false,
+            isReconnect: true,
+            isMinimized: isRoomMinimizedRef.current,
+            ...(activeRoomSessionIdRef.current ? { sessionId: activeRoomSessionIdRef.current } : {}),
+          }),
+        }, 8000)
+          .then(async (res) => {
+            if (isDisposed || !activeRoomRef.current || String(activeRoomRef.current.id) !== String(liveRoom.id)) return;
+            if (res.status === 404) {
+              clearStoredRoomSession();
+              activeRoomSessionIdRef.current = undefined;
+              activeRoomRef.current = null;
+              setActiveRoom(null);
+              dispatchAppToast('الغرفة السابقة لم تعد موجودة أو تم حذفها', 'info');
+              return;
+            }
+            if (!res.ok) return;
+            const data = await res.json().catch(() => null);
+            if (!data || isDisposed) return;
+            if (data.sessionId) activeRoomSessionIdRef.current = String(data.sessionId);
+            if (data.detail) {
+              applyAuthoritativeSeatState(
+                liveRoom.id,
+                {
+                  seq: Number(data.seq ?? data.detail.seatSeq ?? 0),
+                  seatOccupants: data.detail.seatOccupants,
+                  lockedSeats: data.detail.lockedSeats,
+                  seatCharms: data.detail.seatCharms,
+                },
+                { skipIfInFlight: seatActionInFlightRef.current }
+              );
+              applyRoomDetailExtras(data.detail, data.serverNow);
+            }
+            if (Array.isArray(data.participants)) {
+              setRoomParticipants(data.participants);
+            }
+            if (data.roomCounts && typeof data.roomCounts === 'object') {
+              setLiveRoomCounts(prev => (isSameCounts(prev, data.roomCounts) ? prev : data.roomCounts));
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            roomReconnectSyncInFlightRef.current = false;
+          });
       }
     };
 
@@ -12973,6 +13541,8 @@ export default function App() {
           </div>
           <button
             onClick={() => {
+              clearStoredRoomSession();
+              activeRoomSessionIdRef.current = undefined;
               setIsLoggedIn(false);
               setUser(INITIAL_USER);
               setActiveRoom(null);
@@ -15409,6 +15979,7 @@ export default function App() {
                 title={selectedGame.name}
                 currentUser={user}
                 onUpdateUser={handleUpdateUser}
+                onWalletSynced={handleRsgWalletSynced}
                 onClose={handleCloseSelectedGame}
               />
             </Suspense>

@@ -3,6 +3,7 @@
  * Uses cryptographically strong randomness (`crypto`) from `economyDb.ts`.
  */
 
+import crypto from 'crypto';
 import { secureRandomFloat, secureRandomInt } from './economyDb.ts';
 
 // ============================================================================
@@ -740,12 +741,44 @@ export const RSG_BET_STEPS = [
 
 export const RSG_CRASH_GROWTH = 0.07;
 export const RSG_CRASH_MAX_MULT = 40;
+export const CRASH_CLIENT_SEED_PREFIX = 'lionchat-crash-v1:';
+const CRASH_HMAC_DENOM = 4503599627370496; // 2^52
 
-export function rollCrashPointCSPRNG(): number {
-  const u = Math.min(0.999999, Math.max(0, secureRandomFloat()));
-  // Standard provably-fair 6% house edge (94% RTP) crash curve, capped at 40x
-  const raw = Math.floor((RSG_TARGET_RTP / (1 - u)) * 100) / 100;
-  return Math.max(1.0, Math.min(RSG_CRASH_MAX_MULT, raw));
+export interface CrashProvablyFairSeed {
+  serverSeed: string;
+  serverSeedHash: string;
+  clientSeed: string;
+  hmacHex: string;
+  u: number;
+  crashAt: number;
+}
+
+export function computeProvablyFairCrashFromSeed(serverSeed: string, roundId: number): CrashProvablyFairSeed {
+  const cleanSeed = String(serverSeed || '').trim();
+  const clientSeed = `${CRASH_CLIENT_SEED_PREFIX}${Math.floor(Number(roundId) || 0)}`;
+  const serverSeedHash = crypto.createHash('sha256').update(cleanSeed).digest('hex');
+  const hmacHex = crypto.createHmac('sha256', cleanSeed).update(clientSeed).digest('hex');
+  const top52 = parseInt(hmacHex.slice(0, 13), 16);
+  const u = Math.min(0.999999999999, Math.max(0, top52 / CRASH_HMAC_DENOM));
+  const raw = Math.floor((RSG_TARGET_RTP / (1 - u)) * 100 + 1e-9) / 100;
+  const crashAt = Math.max(1.0, Math.min(RSG_CRASH_MAX_MULT, raw));
+  return {
+    serverSeed: cleanSeed,
+    serverSeedHash,
+    clientSeed,
+    hmacHex,
+    u,
+    crashAt,
+  };
+}
+
+export function generateCrashRoundProvablyFair(roundId: number): CrashProvablyFairSeed {
+  const serverSeed = crypto.randomBytes(32).toString('hex');
+  return computeProvablyFairCrashFromSeed(serverSeed, roundId);
+}
+
+export function rollCrashPointCSPRNG(roundId = Date.now()): number {
+  return generateCrashRoundProvablyFair(roundId).crashAt;
 }
 
 export const RSG_COINFLIP_MAX_FLIPS = 10;

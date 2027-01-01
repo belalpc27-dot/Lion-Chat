@@ -1802,10 +1802,9 @@ export default function OwnerDashboard({
           localStorage.setItem('locked_room_ids', JSON.stringify(updatedLocked));
         }
         try {
-          await fetch('/api/rooms/sync', {
-            method: 'POST',
+          await fetch(`/api/rooms/${roomId}`, {
+            method: 'DELETE',
             headers: getOwnerHeaders(),
-            body: JSON.stringify({ rooms: updatedRooms }),
           });
         } catch (err) {
           console.error('Failed to sync deleted room:', err);

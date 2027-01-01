@@ -3,59 +3,51 @@ import SVGA from 'svgaplayerweb';
 import { ensureSvgaZipGlobals } from '../utils/svgaZipPolyfill.ts';
 import { configureSharpSvgaResize } from '../utils/svgaHighDpi.ts';
 import { shouldPauseMediaForElement, subscribeMediaPause } from '../utils/perfPause.ts';
+import {
+  hasSvgaEntityCached,
+  isSvgaEntityInFlight,
+  loadSharedSvgaEntity,
+  releaseSvgaPlayerHost,
+} from '../utils/svgaEntityCache.ts';
 
 ensureSvgaZipGlobals();
 
-const MAX_SVGA_ENTITY_CACHE = 24;
-const svgaEntityCache = new Map<string, any>();
-const svgaInFlight = new Map<string, Promise<any>>();
+function getSvgaLib(): any {
+  return (SVGA as any)?.Parser ? (SVGA as any) : (window as any).SVGA;
+}
 
 function loadSvgaEntity(svgaUrl: string): Promise<any> {
-  const cached = svgaEntityCache.get(svgaUrl);
-  if (cached) {
-    // Refresh LRU order
-    svgaEntityCache.delete(svgaUrl);
-    svgaEntityCache.set(svgaUrl, cached);
-    return Promise.resolve(cached);
-  }
+  return loadSharedSvgaEntity(svgaUrl, getSvgaLib());
+}
 
-  const pending = svgaInFlight.get(svgaUrl);
-  if (pending) return pending;
+const preloadQueue: string[] = [];
+const preloadQueuedSet = new Set<string>();
+let preloadTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const promise = new Promise<any>((resolve, reject) => {
-    ensureSvgaZipGlobals();
-    const svgaLib = (SVGA as any)?.Parser ? (SVGA as any) : (window as any).SVGA;
-    if (!svgaLib?.Parser) {
-      reject(new Error('SVGA Parser unavailable'));
-      return;
-    }
-    const parser = new svgaLib.Parser();
-    parser.load(
-      svgaUrl,
-      (videoItem: any) => {
-        if (svgaEntityCache.has(svgaUrl)) {
-          svgaEntityCache.delete(svgaUrl);
-        } else if (svgaEntityCache.size >= MAX_SVGA_ENTITY_CACHE) {
-          const oldestKey = svgaEntityCache.keys().next().value;
-          if (oldestKey !== undefined) {
-            svgaEntityCache.delete(oldestKey);
-          }
-        }
-        svgaEntityCache.set(svgaUrl, videoItem);
-        resolve(videoItem);
-      },
-      (err: any) => reject(err || new Error(`Failed to parse ${svgaUrl}`))
-    );
-  });
-
-  svgaInFlight.set(svgaUrl, promise);
-  promise.finally(() => svgaInFlight.delete(svgaUrl));
-  return promise;
+function drainPreloadQueue(): void {
+  preloadTimer = null;
+  const nextUrl = preloadQueue.shift();
+  if (!nextUrl) return;
+  preloadQueuedSet.delete(nextUrl);
+  loadSvgaEntity(nextUrl)
+    .catch(() => {})
+    .finally(() => {
+      if (preloadQueue.length > 0 && !preloadTimer) {
+        preloadTimer = setTimeout(drainPreloadQueue, 250);
+      }
+    });
 }
 
 export function preloadSvgaEntity(svgaUrl?: string): void {
   if (!svgaUrl || typeof window === 'undefined') return;
-  loadSvgaEntity(svgaUrl).catch(() => {});
+  if (hasSvgaEntityCached(svgaUrl) || isSvgaEntityInFlight(svgaUrl) || preloadQueuedSet.has(svgaUrl)) {
+    return;
+  }
+  preloadQueuedSet.add(svgaUrl);
+  preloadQueue.push(svgaUrl);
+  if (!preloadTimer) {
+    preloadTimer = setTimeout(drainPreloadQueue, 120);
+  }
 }
 
 export interface SvgaPlayerBoxProps {
@@ -254,11 +246,7 @@ export const SvgaPlayerBox: React.FC<SvgaPlayerBoxProps> = React.memo(
         io?.disconnect();
         unsubPause();
         document.removeEventListener('visibilitychange', syncPlaybackState);
-        try {
-          player.stopAnimation(true);
-          player.clear();
-        } catch {}
-        if (host) host.innerHTML = '';
+        releaseSvgaPlayerHost(player, host);
       };
     }, [svgaUrl, loops, clearsAfterStop, clearKeysKey, imageReplacementsKey]);
 

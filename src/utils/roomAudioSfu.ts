@@ -650,6 +650,9 @@ class LionAudioPlaybackProcessor extends AudioWorkletProcessor {
         if (sp.available >= needed || (sp.available >= blockLen && sp.idleBlocksSincePush >= tailFlushLimitBlocks)) {
           sp.playing = true;
           sp.fadeInPos = 0;
+          try {
+            this.port.postMessage({ type: 'speakerPlaying', speakerId: id });
+          } catch {}
         } else if (Math.abs(sp.lastSample) > 1e-4 && !this.masterMuted && !sp.muted) {
           // Gentle exponential decay tail after underrun to avoid clicks or abrupt mid-word cliffs
           let s = sp.lastSample;
@@ -798,18 +801,21 @@ interface SpeakerPlaybackState {
   jitterEstimateSec: number;
   targetDelaySec: number;
   resampler: StreamingResampler;
+  hasEmittedActive?: boolean;
 }
 
 export interface RoomAudioSfuOptions {
   getSocket: () => WebSocket | null;
   onCodecChange?: (codec: RoomAudioCodecMode) => void;
   onLocalSpeakingChange?: (speaking: boolean, level: number) => void;
+  onSpeakerAudioActive?: (speakerId: string) => void;
 }
 
 export class RoomAudioSfuClient {
   private getSocket: () => WebSocket | null;
   private onCodecChange?: (codec: RoomAudioCodecMode) => void;
   private onLocalSpeakingChange?: (speaking: boolean, level: number) => void;
+  private onSpeakerAudioActive?: (speakerId: string) => void;
 
   private codecMode: RoomAudioCodecMode = 'adpcm';
   private isPlaybackMuted = false;
@@ -882,6 +888,7 @@ export class RoomAudioSfuClient {
     this.getSocket = opts.getSocket;
     this.onCodecChange = opts.onCodecChange;
     this.onLocalSpeakingChange = opts.onLocalSpeakingChange;
+    this.onSpeakerAudioActive = opts.onSpeakerAudioActive;
     detectOpusWebCodecsSupport()
       .then((supported) => {
         this.opusDtxSupported = isOpusDtxFecSupported();
@@ -1018,6 +1025,35 @@ export class RoomAudioSfuClient {
         await ctx.resume();
       } catch {
         // Ignore until user gesture unlocks audio
+      }
+    }
+  }
+
+  public async prewarmCaptureAndPlayback(): Promise<void> {
+    const ctx = this.ensureSharedAudioContext();
+    if (!ctx) return;
+    if (this.playbackWorkletLoading) {
+      await this.playbackWorkletLoading.catch(() => {});
+    }
+    if (
+      ctx.audioWorklet &&
+      this.captureWorkletModuleAddedForCtx !== ctx &&
+      this.captureWorkletFailedForCtx !== ctx &&
+      typeof Blob === 'function' &&
+      typeof URL.createObjectURL === 'function'
+    ) {
+      try {
+        if (!this.captureWorkletBlobUrl) {
+          const blob = new Blob([CAPTURE_WORKLET_CODE], { type: 'application/javascript' });
+          this.captureWorkletBlobUrl = URL.createObjectURL(blob);
+        }
+        await Promise.race([
+          ctx.audioWorklet.addModule(this.captureWorkletBlobUrl),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Capture AudioWorklet timeout')), 2000)),
+        ]);
+        this.captureWorkletModuleAddedForCtx = ctx;
+      } catch {
+        this.captureWorkletFailedForCtx = ctx;
       }
     }
   }
@@ -1163,6 +1199,12 @@ export class RoomAudioSfuClient {
           numberOfOutputs: 1,
           outputChannelCount: [1],
         });
+        node.port.onmessage = (ev) => {
+          const msg = ev.data;
+          if (msg && msg.type === 'speakerPlaying' && msg.speakerId) {
+            this.onSpeakerAudioActive?.(String(msg.speakerId));
+          }
+        };
         node.connect(this.masterGain || ctx.destination);
         this.playbackWorklet = node;
         if (this.masterGain) {
@@ -1376,6 +1418,10 @@ export class RoomAudioSfuClient {
     try {
       src.start(st.nextPlayTime);
       st.nextPlayTime += buffer.duration;
+      if (!st.hasEmittedActive) {
+        st.hasEmittedActive = true;
+        this.onSpeakerAudioActive?.(st.speakerId);
+      }
     } catch {
       st.nextPlayTime = now + targetDelay;
     }

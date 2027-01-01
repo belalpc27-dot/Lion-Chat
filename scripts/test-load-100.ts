@@ -185,7 +185,7 @@ async function runLoadTest() {
       totalSent += amt;
     }
     // Concurrent game round settle twice -> only once paid
-    db.lockGameBet({ betId: 'load-bet-1', gameKey: 'bear-feast', epoch: 777, userId: 1000, choiceKey: 'carrot', amount: 200 });
+    db.lockGameBet({ betId: 'load-bet-1', gameKey: 'bear-feast', epoch: 777, userId: 1000, choiceKey: 'apple', amount: 200 });
     const s1 = db.settleGameRound('bear-feast', 777);
     const s2 = db.settleGameRound('bear-feast', 777);
     assert.equal(s1.newlySettled, true);
@@ -194,7 +194,8 @@ async function runLoadTest() {
     const summary = db.getLedgerSummary();
     assert.equal(summary.totalWallets, TOTAL_USERS);
     assert.equal(summary.totalDiamondsInCirculation, totalSent);
-    const expectedTotalCoins = TOTAL_USERS * INITIAL_PER_USER - totalSent - 200 + (s1.result.key === 'carrot' ? 200 * s1.result.mult : 0);
+    const roundPayout = s1.payouts[0]?.totalPayout || 0;
+    const expectedTotalCoins = TOTAL_USERS * INITIAL_PER_USER - totalSent - 200 + roundPayout;
     assert.equal(summary.totalCoinsInCirculation, expectedTotalCoins);
     const econMs = Math.round(performance.now() - econStart);
     const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);

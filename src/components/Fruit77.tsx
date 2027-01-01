@@ -378,8 +378,8 @@ function Fruit77Inner({ onClose, currentUser, onUpdateUser, onOpenRecharge, isPe
   useEffect(() => {
     const ctrl = createFruitBgmController({
       getAudioContext: ensureAudioCtx,
-      idleVolume: 0.36,
-      duckedVolume: 0.18,
+      idleVolume: 0.26,
+      duckedVolume: 0.12,
     });
     bgmControllerRef.current = ctrl;
     ctrl.setEnabled(musicEnabledRef.current);

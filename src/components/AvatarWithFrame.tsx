@@ -6,46 +6,10 @@ import { ensureSvgaZipGlobals } from '../utils/svgaZipPolyfill.ts';
 import { AlphaVideoCanvas } from './AlphaVideoCanvas.tsx';
 import { CustomFrameArtwork } from './CustomFrameArtwork.tsx';
 import { shouldPauseMediaForElement, subscribeMediaPause } from '../utils/perfPause.ts';
+import { loadSharedSvgaEntity, releaseSvgaPlayerHost } from '../utils/svgaEntityCache.ts';
 import { getAdaptiveMaxDim } from '../utils/deviceTier.ts';
 
 ensureSvgaZipGlobals();
-
-const MAX_SVGA_FRAME_CACHE = 24;
-const svgaFrameEntityCache = new Map<string, any>();
-const svgaFrameInFlight = new Map<string, Promise<any>>();
-
-function loadCachedSvgaFrame(svgaUrl: string, svgaLib: any): Promise<any> {
-  const existing = svgaFrameEntityCache.get(svgaUrl);
-  if (existing) {
-    svgaFrameEntityCache.delete(svgaUrl);
-    svgaFrameEntityCache.set(svgaUrl, existing);
-    return Promise.resolve(existing);
-  }
-
-  const pending = svgaFrameInFlight.get(svgaUrl);
-  if (pending) return pending;
-
-  const promise = new Promise<any>((resolve, reject) => {
-    ensureSvgaZipGlobals();
-    const parser = new svgaLib.Parser();
-    parser.load(
-      svgaUrl,
-      (videoItem: any) => {
-        if (svgaFrameEntityCache.size >= MAX_SVGA_FRAME_CACHE) {
-          const oldestKey = svgaFrameEntityCache.keys().next().value;
-          if (oldestKey) svgaFrameEntityCache.delete(oldestKey);
-        }
-        svgaFrameEntityCache.set(svgaUrl, videoItem);
-        resolve(videoItem);
-      },
-      (err: any) => reject(err || new Error(`Failed SVGA frame ${svgaUrl}`))
-    );
-  });
-
-  svgaFrameInFlight.set(svgaUrl, promise);
-  promise.finally(() => svgaFrameInFlight.delete(svgaUrl));
-  return promise;
-}
 
 import royalCrownImg from '../assets/images/frame_royal_crown_1795374422662.jpg';
 import imperialDragonImg from '../assets/images/frame_imperial_dragon_1795374422880.jpg';
@@ -720,9 +684,10 @@ const SvgaFrameCanvas: React.FC<{
       return;
     }
 
+    let isInView = true;
     const syncPlaybackState = () => {
       if (cancelled || !player || !player._videoItem) return;
-      const shouldPause = shouldPauseMediaForElement(host);
+      const shouldPause = !isInView || shouldPauseMediaForElement(host);
       try {
         if (shouldPause) {
           if (player._animator && player._animator.mRunning) {
@@ -736,19 +701,32 @@ const SvgaFrameCanvas: React.FC<{
       }
     };
 
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          isInView = entry ? entry.isIntersecting : true;
+          syncPlaybackState();
+        },
+        { threshold: 0.01 }
+      );
+      io.observe(host);
+    }
+
     const unsubscribePause = subscribeMediaPause(syncPlaybackState);
     document.addEventListener('visibilitychange', syncPlaybackState);
     window.addEventListener('focus', syncPlaybackState);
     window.addEventListener('pageshow', syncPlaybackState);
 
     let settleTimer = 0;
-    loadCachedSvgaFrame(svgaUrl, svgaLib)
+    loadSharedSvgaEntity(svgaUrl, svgaLib)
       .then((videoItem) => {
         if (cancelled) return;
         try {
           player.setVideoItem(videoItem);
           syncCanvasElement();
-          if (shouldPauseMediaForElement(host)) {
+          if (!isInView || shouldPauseMediaForElement(host)) {
             player.stepToFrame(0, false);
           } else {
             player.startAnimation();
@@ -784,17 +762,12 @@ const SvgaFrameCanvas: React.FC<{
       cancelAnimationFrame(rafId);
       cancelAnimationFrame(readyWatchRaf);
       clearTimeout(settleTimer);
+      io?.disconnect();
       unsubscribePause();
       document.removeEventListener('visibilitychange', syncPlaybackState);
       window.removeEventListener('focus', syncPlaybackState);
       window.removeEventListener('pageshow', syncPlaybackState);
-      try {
-        player?.stopAnimation(true);
-        player?.clear();
-      } catch {
-        // ignore
-      }
-      if (host) host.innerHTML = '';
+      releaseSvgaPlayerHost(player, host);
     };
   }, [svgaUrl, animated]);
 

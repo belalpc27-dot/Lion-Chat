@@ -10,7 +10,7 @@
   canvas { width: 100%; height: 100%; object-fit: fill; display: block; touch-action: none; }
   #screens { display: none !important; }
 </style>
-<script src="../../rsg-server-bridge.js?v=4"></script>
+<script src="../../rsg-server-bridge.js?v=7"></script>
 </head>
 <body>
 <div id="wrap"><canvas id="c" width="1920" height="1080"></canvas></div>
@@ -30,7 +30,7 @@ document.querySelectorAll("#screens button").forEach((b) => {
   b.addEventListener("click", () => { location.hash = b.dataset.s; location.reload(); });
 });
 if (screenSel === "auto") addEventListener("resize", () => { if (pick("auto") !== window.MODE) location.reload(); });
-const sc = document.createElement("script"); sc.src = "crash.js?v=4"; document.body.appendChild(sc);
+const sc = document.createElement("script"); sc.src = "crash.js?v=9"; document.body.appendChild(sc);
 </script>
 </body>
 </html>

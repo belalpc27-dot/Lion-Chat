@@ -1547,6 +1547,10 @@ public class MainActivity extends BridgeActivity {
             webView.setVerticalScrollBarEnabled(false);
             webView.setHorizontalScrollBarEnabled(false);
             webView.setFadingEdgeLength(0);
+            try {
+                webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            } catch (Exception ignored) {
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 try {
                     webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
@@ -1906,7 +1910,7 @@ public class RoomVoiceForegroundService extends Service {
         Thread worker = new Thread(() -> {
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(baseUrl + "/api/rooms/" + roomId + "/leave");
+                URL url = new URL(baseUrl + "/api/rooms/" + roomId + "/disconnect");
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(2500);
@@ -1922,6 +1926,7 @@ public class RoomVoiceForegroundService extends Service {
                 } catch (Exception e) {
                     payload.put("userId", userId);
                 }
+                payload.put("reason", "task_removed");
                 byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
                 conn.setFixedLengthStreamingMode(body.length);
                 try (OutputStream os = conn.getOutputStream()) {

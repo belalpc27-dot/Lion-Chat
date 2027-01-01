@@ -217,9 +217,11 @@ export async function syncAppDataToCloudSql(payload: CloudSqlSyncPayload): Promi
     }
 
     // 3. Rooms
+    const validRoomIds: number[] = [];
     for (const r of payload.rooms || []) {
       const roomId = Math.floor(Number(r?.id || 0));
       if (!Number.isFinite(roomId) || roomId <= 0) continue;
+      validRoomIds.push(roomId);
       await db
         .insert(rooms)
         .values({
@@ -243,6 +245,12 @@ export async function syncAppDataToCloudSql(payload: CloudSqlSyncPayload): Promi
           },
         });
       roomsSynced++;
+    }
+    // Prune deleted rooms from database so they do not resurrect on restart
+    if (validRoomIds.length > 0) {
+      await db.delete(rooms).where(notInArray(rooms.roomId, validRoomIds));
+    } else if (Array.isArray(payload.rooms) && payload.rooms.length === 0) {
+      await db.delete(rooms);
     }
 
     // 4. Families

@@ -43,12 +43,16 @@ import { CoinEmblem3D } from './CoinEmblem3D.tsx';
 import { EntranceVideoCanvas, DEFAULT_VIDEO_EFFECT } from './EntranceVideoCanvas.tsx';
 import { getUnifiedBalance } from '../utils/wallet.ts';
 import { ensureSvgaZipGlobals } from '../utils/svgaZipPolyfill.ts';
+import {
+  getCachedSvgaEntity,
+  loadSharedSvgaEntity,
+  releaseSvgaPlayerHost,
+} from '../utils/svgaEntityCache.ts';
 import type { RoomParticipant } from './GiftSheet.tsx';
 import { useAppI18n } from '../utils/i18n.tsx';
 
 ensureSvgaZipGlobals();
 
-const thumbSvgaCache = new Map<string, any>();
 const thumbSvgaPngCache = new Map<string, string>();
 
 interface StoreModalProps {
@@ -172,8 +176,11 @@ const SvgaMiniPreview: React.FC<{
       player.clearsAfterStop = false;
       player.setContentMode('AspectFit');
     } catch {
-      offHost.remove();
-      return;
+      releaseSvgaPlayerHost(player, offHost);
+      offHost?.remove();
+      offHost = null;
+      done();
+      return () => {};
     }
 
     const extractCroppedArtwork = (canvas: HTMLCanvasElement): string | null => {
@@ -243,10 +250,7 @@ const SvgaMiniPreview: React.FC<{
           clearTimeout(pollTimer);
           pollTimer = null;
         }
-        try {
-          player?.stopAnimation(true);
-          player?.clear();
-        } catch (_) {}
+        releaseSvgaPlayerHost(player, offHost);
         offHost?.remove();
         offHost = null;
         done();
@@ -296,29 +300,22 @@ const SvgaMiniPreview: React.FC<{
         pollTimer = setTimeout(pollCanvas, 90);
       };
 
-      const cached = thumbSvgaCache.get(svgaUrl);
+      const cached = getCachedSvgaEntity(svgaUrl);
       if (cached) {
         renderAndCapture(cached);
       } else {
-        const parser = new svgaLib.Parser();
-        parser.load(
-          svgaUrl,
-          (videoItem: any) => {
-            thumbSvgaCache.set(svgaUrl, videoItem);
-            renderAndCapture(videoItem);
-          },
-          () => {
+        loadSharedSvgaEntity(svgaUrl, svgaLib)
+          .then((videoItem: any) => {
+            if (!cancelled) renderAndCapture(videoItem);
+          })
+          .catch(() => {
             cleanupHost();
-          }
-        );
+          });
       }
 
       return () => {
         if (pollTimer) clearTimeout(pollTimer);
-        try {
-          player?.stopAnimation(true);
-          player?.clear();
-        } catch (_) {}
+        releaseSvgaPlayerHost(player, offHost);
         offHost?.remove();
         offHost = null;
       };

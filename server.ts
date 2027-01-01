@@ -28,6 +28,7 @@ import { CloudflareSfuManager, type SfuUsageSnapshot } from "./server/cloudflare
 import { isCloudSqlConfigured } from "./src/db/index.ts";
 import {
   deleteMomentFromCloudSql,
+  deleteRoomFromCloudSql,
   deleteUserFromCloudSql,
   getCloudSqlCounts,
   getServerSecretFromCloudSql,
@@ -54,15 +55,13 @@ import {
   rollBombCrabChainCSPRNG,
   rollFishingCaptureCSPRNG,
   rollFishingCaptureMultiplierCSPRNG,
-  RSG_CRASH_GROWTH,
-  RSG_CRASH_MAX_MULT,
   RSG_COINFLIP_MAX_FLIPS,
-  rollCrashPointCSPRNG,
   getCoinflipMultiplier,
   rollCoinflipSideCSPRNG,
   getKenoPaytableRow,
   drawKenoCSPRNG,
 } from "./server/gameEngines.ts";
+import { CrashGameEngine } from "./server/crashEngine.ts";
 import {
   checkGameRateLimit,
   getRegisteredGamePolicy,
@@ -763,18 +762,36 @@ async function startServer() {
   let cloudflareSfuUsageStore: SfuUsageSnapshot | null = null;
   const cloudflareSfu = new CloudflareSfuManager({
     onQuotaExceeded: (status) => {
-      console.warn(`[Cloudflare SFU] Monthly estimated egress reached 900GB threshold (${status.estimatedBytes} bytes). Switching rooms to WebSocket fallback.`);
+      console.warn(`[Cloudflare SFU] Monthly egress reached 900GB threshold (${status.estimatedBytes} bytes). Switching rooms to fallback and locking month ${status.monthKey}.`);
+      cloudflareSfuUsageStore = cloudflareSfu.getUsageSnapshot();
       broadcastGlobalWs({
         type: "sfu-mode-changed",
         mode: "websocket",
         reason: "quota",
+        handoff: true,
         monthKey: status.monthKey,
+        modeVersion: Date.now(),
+      });
+      if (typeof saveLocalBackup === "function") {
+        saveLocalBackup();
+      }
+    },
+    onRoomModeChanged: (state) => {
+      if (!state?.roomId) return;
+      broadcastRoomEvent(state.roomId, {
+        type: "sfu-mode-changed",
+        roomId: String(state.roomId),
+        mode: state.mode,
+        modeVersion: state.version,
+        reason: state.reason,
+        handoff: true,
+        publishers: state.mode === "cloudflare" ? cloudflareSfu.getRoomPublishers(state.roomId) : [],
       });
     },
     onUsageDirty: (snapshot) => {
       cloudflareSfuUsageStore = snapshot;
       if (typeof scheduleLocalBackup === "function") {
-        scheduleLocalBackup(5000);
+        scheduleLocalBackup(2500);
       }
     },
     onTrackUnpublished: (roomId, userId, trackName) => {
@@ -990,7 +1007,252 @@ async function startServer() {
   const httpRoomPresence = new Map<string, Map<string, HttpPresenceEntry>>();
   const recentRoomEntranceBroadcastAt = new Map<string, number>();
   const recentRoomJoinBannerAt = new Map<string, number>();
-  const HTTP_PRESENCE_TTL_MS = 30000;
+  const HTTP_PRESENCE_TTL_MS = 45000;
+  const ROOM_SESSION_RECOVERY_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours recovery window after temporary disconnect
+
+  interface UserRoomSession {
+    userId: string;
+    roomId: number;
+    sessionId: string;
+    state: 'active' | 'disconnected';
+    role: 'owner' | 'admin' | 'member';
+    joinedAt: number;
+    lastSeenAt: number;
+    disconnectedAt?: number;
+    expiresAt: number;
+    roomName?: string;
+    roomImage?: string;
+    lastSeatNum?: number | null;
+    isMinimized?: boolean;
+  }
+
+  let userRoomSessionsStore: Record<string, UserRoomSession> = {};
+
+  function resolveUserRoomRole(roomMeta: any, userId: string | number): 'owner' | 'admin' | 'member' {
+    const uIdStr = String(userId || '').trim();
+    if (!roomMeta || !uIdStr) return 'member';
+    if (String(roomMeta.ownerId) === uIdStr) return 'owner';
+    if (Array.isArray(roomMeta.adminIds) && roomMeta.adminIds.some((id: any) => String(id) === uIdStr)) {
+      return 'admin';
+    }
+    return 'member';
+  }
+
+  function findUserSeatNumInDetail(detail: any, userId: string | number): number | null {
+    if (!detail || !detail.seatOccupants) return null;
+    const uIdStr = String(userId || '').trim();
+    if (!uIdStr || uIdStr === '0') return null;
+    for (const [seatKey, occ] of Object.entries(detail.seatOccupants)) {
+      if (occ && String((occ as any).id) === uIdStr) {
+        const sNum = Number(seatKey);
+        return Number.isFinite(sNum) ? sNum : null;
+      }
+    }
+    return null;
+  }
+
+  function upsertUserRoomSession(
+    userId: string | number,
+    roomId: string | number,
+    opts?: {
+      isReconnect?: boolean;
+      isHeartbeat?: boolean;
+      sessionId?: string;
+      roomMeta?: any;
+      isMinimized?: boolean;
+    }
+  ): UserRoomSession | null {
+    const uIdStr = String(userId || '').trim();
+    const rIdNum = Number(roomId);
+    if (!uIdStr || uIdStr === '0' || !Number.isFinite(rIdNum) || rIdNum <= 0) return null;
+    const now = Date.now();
+    const roomMeta =
+      opts?.roomMeta || (Array.isArray(roomsStore) ? roomsStore.find((r: any) => Number(r.id) === rIdNum) : undefined);
+    const detail = typeof roomDetailsStore !== 'undefined' ? roomDetailsStore[rIdNum] : undefined;
+    const seatNum = findUserSeatNumInDetail(detail, uIdStr);
+    const existing = userRoomSessionsStore[uIdStr];
+    const isSameRoom = Boolean(existing && Number(existing.roomId) === rIdNum);
+
+    // On heartbeat, do not resurrect a session that was explicitly cleared
+    if (opts?.isHeartbeat && !isSameRoom) {
+      return null;
+    }
+
+    const sessionId =
+      isSameRoom && existing?.sessionId && (opts?.isReconnect || opts?.isHeartbeat || !opts?.sessionId)
+        ? existing.sessionId
+        : opts?.sessionId && isSameRoom
+          ? opts.sessionId
+          : crypto.randomBytes(16).toString('hex');
+
+    const next: UserRoomSession = {
+      userId: uIdStr,
+      roomId: rIdNum,
+      sessionId,
+      state: 'active',
+      role: resolveUserRoomRole(roomMeta, uIdStr),
+      joinedAt: isSameRoom && existing?.joinedAt ? existing.joinedAt : now,
+      lastSeenAt: now,
+      expiresAt: now + ROOM_SESSION_RECOVERY_TTL_MS,
+      roomName: roomMeta?.name || (isSameRoom ? existing?.roomName : undefined),
+      roomImage: roomMeta?.image || (isSameRoom ? existing?.roomImage : undefined),
+      lastSeatNum: seatNum !== null ? seatNum : isSameRoom ? (existing?.lastSeatNum ?? null) : null,
+      isMinimized:
+        typeof opts?.isMinimized === 'boolean'
+          ? opts.isMinimized
+          : isSameRoom
+            ? Boolean(existing?.isMinimized)
+            : false,
+    };
+    userRoomSessionsStore[uIdStr] = next;
+    if (!opts?.isHeartbeat) {
+      scheduleLocalBackup(1500);
+    }
+    return next;
+  }
+
+  function markUserRoomSessionDisconnected(
+    userId: string | number,
+    roomId?: string | number,
+    opts?: { sessionId?: string; isMinimized?: boolean }
+  ): boolean {
+    const uIdStr = String(userId || '').trim();
+    if (!uIdStr || uIdStr === '0') return false;
+    const existing = userRoomSessionsStore[uIdStr];
+    if (!existing) return false;
+    if (roomId !== undefined && roomId !== null && String(roomId).trim() !== '' && Number(existing.roomId) !== Number(roomId)) {
+      return false;
+    }
+    // Ignore stale unload beacons belonging to a superseded session
+    if (opts?.sessionId && existing.sessionId && opts.sessionId !== existing.sessionId) {
+      return false;
+    }
+    const now = Date.now();
+    const detail = typeof roomDetailsStore !== 'undefined' ? roomDetailsStore[Number(existing.roomId)] : undefined;
+    const seatNum = findUserSeatNumInDetail(detail, uIdStr);
+    existing.state = 'disconnected';
+    existing.disconnectedAt = now;
+    existing.expiresAt = now + ROOM_SESSION_RECOVERY_TTL_MS;
+    if (seatNum !== null) existing.lastSeatNum = seatNum;
+    if (typeof opts?.isMinimized === 'boolean') existing.isMinimized = opts.isMinimized;
+    scheduleLocalBackup(1500);
+    return true;
+  }
+
+  function clearUserRoomSession(
+    userId: string | number,
+    roomId?: string | number,
+    sessionId?: string
+  ): boolean {
+    const uIdStr = String(userId || '').trim();
+    if (!uIdStr || uIdStr === '0') return false;
+    const existing = userRoomSessionsStore[uIdStr];
+    if (!existing) return false;
+    if (roomId !== undefined && roomId !== null && String(roomId).trim() !== '' && Number(existing.roomId) !== Number(roomId)) {
+      return false;
+    }
+    if (sessionId && existing.sessionId && sessionId !== existing.sessionId) {
+      return false;
+    }
+    delete userRoomSessionsStore[uIdStr];
+    scheduleLocalBackup(1500);
+    return true;
+  }
+
+  function pruneSessionsForDeletedRooms(): void {
+    const now = Date.now();
+    const validRoomIds = new Set<number>(
+      Array.isArray(roomsStore) ? roomsStore.map((r: any) => Number(r?.id)).filter((n: number) => Number.isFinite(n) && n > 0) : []
+    );
+    let dirty = false;
+    for (const [uId, sess] of Object.entries(userRoomSessionsStore)) {
+      if (!sess || !sess.roomId || !validRoomIds.has(Number(sess.roomId)) || now >= Number(sess.expiresAt || 0)) {
+        delete userRoomSessionsStore[uId];
+        dirty = true;
+      }
+    }
+    if (dirty) scheduleLocalBackup(1500);
+  }
+
+  function getRecoverableUserRoomSession(userId: string | number): {
+    canRecover: boolean;
+    reason?: string;
+    session?: UserRoomSession;
+    room?: any;
+    ownedRoom?: any;
+    detail?: any;
+    participants?: any[];
+    seatNum?: number | null;
+    isOwner?: boolean;
+    isAdmin?: boolean;
+  } {
+    const uIdStr = String(userId || '').trim();
+    if (!uIdStr || uIdStr === '0') {
+      return { canRecover: false, reason: 'invalid_user' };
+    }
+    const rawOwned = Array.isArray(roomsStore)
+      ? roomsStore.find((r: any) => r && String(r.ownerId) === uIdStr)
+      : undefined;
+    const ownedRoom = rawOwned ? sanitizeRoomForPublic(rawOwned, uIdStr) : null;
+
+    const sess = userRoomSessionsStore[uIdStr];
+    if (!sess || !sess.roomId) {
+      return { canRecover: false, reason: 'no_session', ownedRoom };
+    }
+    const now = Date.now();
+    if (now >= Number(sess.expiresAt || 0)) {
+      delete userRoomSessionsStore[uIdStr];
+      scheduleLocalBackup(1500);
+      return { canRecover: false, reason: 'expired', ownedRoom };
+    }
+    const rIdNum = Number(sess.roomId);
+    const roomMeta = Array.isArray(roomsStore) ? roomsStore.find((r: any) => Number(r.id) === rIdNum) : undefined;
+    if (!roomMeta) {
+      delete userRoomSessionsStore[uIdStr];
+      scheduleLocalBackup(1500);
+      return { canRecover: false, reason: 'room_deleted', ownedRoom };
+    }
+    const isAdminLocked =
+      Array.isArray(lockedRoomIdsStore) &&
+      lockedRoomIdsStore.some((id: any) => String(id) === String(rIdNum)) &&
+      Number(uIdStr) !== 52464;
+    if (isAdminLocked) {
+      delete userRoomSessionsStore[uIdStr];
+      scheduleLocalBackup(1500);
+      return { canRecover: false, reason: 'room_locked', ownedRoom };
+    }
+    const isMod = isRoomModerator(roomMeta, uIdStr);
+    const detail = typeof roomDetailsStore !== 'undefined' ? roomDetailsStore[rIdNum] : undefined;
+    if (Array.isArray(detail?.bannedUserIds) && detail.bannedUserIds.some((id: any) => String(id) === uIdStr) && !isMod) {
+      delete userRoomSessionsStore[uIdStr];
+      scheduleLocalBackup(1500);
+      return { canRecover: false, reason: 'banned', ownedRoom };
+    }
+    const kickUntil = detail?.kickedUsers?.[uIdStr];
+    if (kickUntil && now < kickUntil && !isMod) {
+      delete userRoomSessionsStore[uIdStr];
+      scheduleLocalBackup(1500);
+      return { canRecover: false, reason: 'kicked', ownedRoom };
+    }
+
+    const role = resolveUserRoomRole(roomMeta, uIdStr);
+    sess.role = role;
+    sess.roomName = roomMeta.name;
+    sess.roomImage = roomMeta.image;
+    const seatNum = findUserSeatNumInDetail(detail, uIdStr);
+
+    return {
+      canRecover: true,
+      session: { ...sess },
+      room: sanitizeRoomForPublic(roomMeta, uIdStr),
+      ownedRoom,
+      detail,
+      participants: getRoomParticipants(String(rIdNum)),
+      seatNum,
+      isOwner: role === 'owner',
+      isAdmin: role === 'admin' || role === 'owner',
+    };
+  }
 
   function clearPendingDisconnectTimer(roomId: string | number, userId: string | number) {
     const key = `${String(roomId)}:${String(userId)}`;
@@ -2197,6 +2459,23 @@ async function startServer() {
             broadcastRoomAudioCodecMode(oldRoomId);
           }
 
+          // Detach any superseded/stale socket for this same user inside the target room
+          // so reconnects never create duplicate peers, double audio streams, or rogue close cleanups.
+          const existingSameRoomSockets = getRoomPeerSockets(rId);
+          if (existingSameRoomSockets) {
+            for (const otherWs of Array.from(existingSameRoomSockets)) {
+              if (otherWs === ws) continue;
+              const otherPeer = activePeers.get(otherWs);
+              if (otherPeer && String(otherPeer.userId) === uId) {
+                otherPeer.roomId = "";
+                otherPeer.isMicOn = false;
+                otherPeer.isSpeaking = false;
+                removePeerFromRoomIndex(otherWs);
+                try { otherWs.close(4001, 'superseded'); } catch {}
+              }
+            }
+          }
+
           const existingPeer = activePeers.get(ws);
           activePeers.set(ws, {
             ws,
@@ -2229,7 +2508,11 @@ async function startServer() {
             equippedFrameId,
             equippedEntranceId
           });
-          console.log(`[WebSocket] ${userName} (${uId}) joined room ${rId}`);
+          upsertUserRoomSession(uId, rIdNum, {
+            isReconnect: Boolean(data.isReconnect),
+            roomMeta: joinRoomMeta,
+          });
+          console.log(`[WebSocket] ${userName} (${uId}) joined room ${rId}${data.isReconnect ? ' (reconnected)' : ''}`);
 
           // Broadcast peer-joined & build room peer list using O(1) room index
           const currentRoomSockets = getRoomPeerSockets(rId);
@@ -2268,13 +2551,15 @@ async function startServer() {
             users: list
           }));
 
-          // Tell joining client which audio transport is active & who is currently publishing on Cloudflare SFU
-          const sfuMode = cloudflareSfu.getActiveMode();
+          // Tell joining client the authoritative per-room audio transport & active Cloudflare publishers
+          const roomSfuState = cloudflareSfu.getRoomModeState(rId);
           ws.send(JSON.stringify({
             type: "sfu-mode-changed",
             roomId: rId,
-            mode: sfuMode,
-            publishers: sfuMode === "cloudflare" ? cloudflareSfu.getRoomPublishers(rId) : [],
+            mode: roomSfuState.mode,
+            modeVersion: roomSfuState.version,
+            reason: roomSfuState.reason,
+            publishers: roomSfuState.mode === "cloudflare" ? cloudflareSfu.getRoomPublishers(rId) : [],
           }));
 
           // Immediately sync room details (seats, locked seats, messages, background) to joining client
@@ -2568,16 +2853,49 @@ async function startServer() {
           }
         }
 
+        else if (data.type === "disconnect") {
+          const peer = activePeers.get(ws);
+          if (peer && peer.roomId) {
+            const oldRoomId = String(peer.roomId);
+            const uId = String(peer.userId);
+            peer.roomId = "";
+            peer.isMicOn = false;
+            peer.isSpeaking = false;
+            removePeerFromRoomIndex(ws);
+            void cloudflareSfu.closeUserSessionsInRoom(oldRoomId, uId);
+            markUserRoomSessionDisconnected(uId, Number(oldRoomId));
+            markUserSeatConnectionState(oldRoomId, uId, 'offline_reserved');
+            const oldRoomSockets = getRoomPeerSockets(oldRoomId);
+            if (oldRoomSockets) {
+              const leftPayload = JSON.stringify({ type: "peer-left", userId: uId });
+              for (const peerWs of oldRoomSockets) {
+                if (peerWs !== ws && peerWs.readyState === WebSocket.OPEN) {
+                  peerWs.send(leftPayload);
+                }
+              }
+            }
+            broadcastRoomAudioCodecMode(oldRoomId);
+          }
+        }
+
         else if (data.type === "leave") {
           const peer = activePeers.get(ws);
           if (peer && peer.roomId) {
             const oldRoomId = String(peer.roomId);
+            const isTemporaryLeave = data.reason === 'unload' || data.reason === 'temporary' || data.reason === 'task_removed';
             peer.roomId = "";
             peer.isMicOn = false;
             peer.isSpeaking = false;
             removePeerFromRoomIndex(ws);
             void cloudflareSfu.closeUserSessionsInRoom(oldRoomId, peer.userId);
+            if (isTemporaryLeave) {
+              markUserRoomSessionDisconnected(peer.userId, Number(oldRoomId));
+              markUserSeatConnectionState(oldRoomId, peer.userId, 'offline_reserved');
+              broadcastRoomAudioCodecMode(oldRoomId);
+              return;
+            }
             clearPendingDisconnectTimer(oldRoomId, peer.userId);
+            clearUserRoomSession(peer.userId, Number(oldRoomId));
             removeHttpRoomPresence(oldRoomId, peer.userId);
             const vacated = vacateUserSeatsInRoom(oldRoomId, peer.userId);
             if (vacated && typeof roomDetailsStore !== 'undefined' && roomDetailsStore[Number(oldRoomId)]) {
@@ -2830,7 +3148,9 @@ async function startServer() {
           }
           broadcastRoomAudioCodecMode(roomIdStr);
 
-          // Reserve seat for 3 minutes instead of evicting quickly when screen locks / network drops
+          // Preserve recoverable room membership (6h) and reserve mic seat for 3 minutes
+          // instead of evicting when screen locks / app backgrounds / network drops.
+          markUserRoomSessionDisconnected(userIdStr, Number(roomIdStr));
           markUserSeatConnectionState(roomIdStr, userIdStr, 'offline_reserved');
           clearPendingDisconnectTimer(roomIdStr, userIdStr);
           const timerKey = `${String(roomIdStr)}:${String(userIdStr)}`;
@@ -5376,6 +5696,7 @@ async function startServer() {
       roomGroupGamesStore,
       migratedUserIdsStore,
       deletedUserIdsStore,
+      userRoomSessionsStore,
       cloudflareSfuUsageStore: cloudflareSfu.getUsageSnapshot(),
     };
     return JSON.stringify(data);
@@ -5475,6 +5796,7 @@ async function startServer() {
         roomGroupGamesStore,
         migratedUserIdsStore,
         deletedUserIdsStore,
+        cloudflareSfuUsageStore: cloudflareSfu.getUsageSnapshot(),
         activeRoomIds: (Array.isArray(roomsStore) ? roomsStore : []).map((r: any) => Number(r?.id)).filter((id: number) => id > 0),
       },
     };
@@ -5643,6 +5965,11 @@ async function startServer() {
           if (s.migratedUserIdsStore && typeof s.migratedUserIdsStore === 'object') migratedUserIdsStore = s.migratedUserIdsStore;
           if (Array.isArray(s.deletedUserIdsStore)) deletedUserIdsStore = s.deletedUserIdsStore.map(Number).filter((n: number) => Number.isFinite(n) && n > 0);
         }
+        const remoteSfuUsage = remote.snapshots?.cloudflareSfuUsageStore;
+        if (remoteSfuUsage && typeof remoteSfuUsage === 'object') {
+          cloudflareSfu.hydrateUsage(remoteSfuUsage);
+          cloudflareSfuUsageStore = cloudflareSfu.getUsageSnapshot();
+        }
 
         ensureSeedUsers();
         console.log("[Cloud SQL] Lazy hydration complete.");
@@ -5808,6 +6135,10 @@ async function startServer() {
           }
           if (Array.isArray(parsed.deletedUserIdsStore)) {
             deletedUserIdsStore = parsed.deletedUserIdsStore.map(Number).filter((n: number) => Number.isFinite(n) && n > 0);
+          }
+          if (parsed.userRoomSessionsStore && typeof parsed.userRoomSessionsStore === 'object') {
+            userRoomSessionsStore = parsed.userRoomSessionsStore;
+            pruneSessionsForDeletedRooms();
           }
           ensureSeedUsers();
           console.log("[Fallback Cache] loaded previous state from local-db-fallback.json successfully!");
@@ -6391,8 +6722,9 @@ async function startServer() {
     res.json({ status: "ok", epoch, roundStatus: info.status, result: info.result, settledAt: info.settledAt });
   });
 
-  app.get("/api/games/:gameKey/history", (req, res) => {
+  app.get("/api/games/:gameKey/history", (req, res, next) => {
     const gameKey = String(req.params.gameKey || '').trim();
+    if (gameKey.startsWith('rsg-')) return next();
     if (gameKey !== 'bear-feast' && gameKey !== 'fruit77' && gameKey !== 'fruit-grid') {
       return res.status(400).json({ error: "اللعبة غير صالحة" });
     }
@@ -7575,30 +7907,10 @@ async function startServer() {
   // SERVER-AUTHORITATIVE RSG MINI GAMES (CRASH / COINFLIP / KENO) — 94% RTP
   // ========================================================================
   const CRASH_WAIT_MS = 15000;
-  const CRASH_LAUNCH_MS = 1300;
+  const CRASH_LOCKED_MS = 1300;
   const CRASH_AFTER_MS = 3200;
   const CRASH_HISTORY_LIMIT = 20;
-  const inFlightCrashActions = new Set<number>();
 
-  interface RsgCrashBet {
-    betId: string;
-    roundId: number;
-    userId: number;
-    userName: string;
-    userAvatar: string;
-    panelId: number;
-    betAmount: number;
-    autoTargetMult: number | null;
-    status: 'queued' | 'active' | 'cashed' | 'crashed' | 'cancelled';
-    cashoutMult: number | null;
-    winAmount: number;
-    createdAt: number;
-  }
-  interface RsgCrashHistoryItem {
-    roundId: number;
-    crashAt: number;
-    ts: number;
-  }
   interface RsgCoinflipRound {
     roundId: string;
     userId: number;
@@ -7609,255 +7921,78 @@ async function startServer() {
     createdAt: number;
   }
 
-  const rsgCrashBets = new Map<string, RsgCrashBet>();
-  const rsgCrashHistory: RsgCrashHistoryItem[] = [];
-  const rsgCoinflipRounds = new Map<number, RsgCoinflipRound>();
-
-  let globalCrashState = {
-    roundId: Math.floor(Date.now() / 15000),
-    phase: 'wait' as 'wait' | 'launch' | 'fly' | 'crash',
-    phaseStartedAt: Date.now(),
-    phaseEndsAt: Date.now() + CRASH_WAIT_MS,
-    flightStartedAt: 0,
-    crashAt: 2.0,
-    lastCrashMult: null as number | null,
-    settled: false,
-  };
-
-  const getPublicCrashBet = (b: RsgCrashBet) => ({
-    betId: b.betId,
-    roundId: b.roundId,
-    userId: b.userId,
-    userName: b.userName,
-    userAvatar: b.userAvatar,
-    panelId: b.panelId,
-    betAmount: b.betAmount,
-    status: b.status,
-    cashoutMult: b.cashoutMult,
-    winAmount: b.winAmount,
-    createdAt: b.createdAt,
-  });
-
-  const getPublicCrashState = (viewerUserId?: number) => {
-    const now = Date.now();
-    const curRoundId = globalCrashState.roundId;
-    const roundBets: ReturnType<typeof getPublicCrashBet>[] = [];
-    const myBets: Array<ReturnType<typeof getPublicCrashBet> & { autoTargetMult: number | null }> = [];
-    for (const b of rsgCrashBets.values()) {
-      if (b.status === 'cancelled') continue;
-      if (b.roundId === curRoundId) {
-        roundBets.push(getPublicCrashBet(b));
-        if (viewerUserId && b.userId === viewerUserId) {
-          myBets.push({ ...getPublicCrashBet(b), autoTargetMult: b.autoTargetMult });
-        }
-      }
-    }
-    const myRoundBet = myBets.length > 0 ? myBets[0] : null;
-    roundBets.sort((a, b) => b.betAmount - a.betAmount || b.createdAt - a.createdAt);
-    return {
-      roundId: globalCrashState.roundId,
-      phase: globalCrashState.phase,
-      serverTime: now,
-      waitMs: CRASH_WAIT_MS,
-      launchMs: CRASH_LAUNCH_MS,
-      afterMs: CRASH_AFTER_MS,
-      phaseStartedAt: globalCrashState.phaseStartedAt,
-      phaseEndsAt: globalCrashState.phaseEndsAt,
-      flightStartedAt: globalCrashState.flightStartedAt,
-      growth: RSG_CRASH_GROWTH,
-      maxMult: RSG_CRASH_MAX_MULT,
-      // Never leak crashAt while waiting, launching, or flying
-      crashAt: globalCrashState.phase === 'crash' ? globalCrashState.crashAt : null,
-      lastCrashMult: globalCrashState.lastCrashMult,
-      history: rsgCrashHistory.slice(-CRASH_HISTORY_LIMIT),
-      bets: roundBets.slice(0, 30),
-      totalBetsCount: roundBets.length,
-      ...(viewerUserId ? { myBets, myRoundBet, hasBetThisRound: Boolean(myRoundBet) } : {}),
-    };
-  };
-
-  let lastCrashBroadcastAt = 0;
-  const broadcastCrashEvent = (event: string, force = false) => {
-    const now = Date.now();
-    if (!force && now - lastCrashBroadcastAt < 120) return;
-    lastCrashBroadcastAt = now;
-    broadcastGlobalWs({
-      type: 'rsg-crash-event',
-      event,
-      state: getPublicCrashState(),
-    });
-  };
-
-  const pruneRsgSessions = () => {
-    const cutoff = Date.now() - 25 * 60 * 1000;
-    const minRoundKeep = globalCrashState.roundId - 2;
-    for (const [k, v] of rsgCrashBets.entries()) {
-      if (
-        v.roundId < minRoundKeep &&
-        (v.status === 'cashed' || v.status === 'crashed' || v.status === 'cancelled' || v.createdAt < cutoff)
-      ) {
-        rsgCrashBets.delete(k);
-      }
-    }
-    for (const [uid, r] of rsgCoinflipRounds.entries()) {
-      if (r.createdAt < cutoff && !r.active) {
-        rsgCoinflipRounds.delete(uid);
-      }
-    }
-  };
-
   const syncRsgUserWallet = (uid: number, wallet: { coins: number; version: number }) => {
     const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
     if (idx !== -1) {
       syncWalletToUserEntry(registeredUsersStore[idx], wallet as any);
       registeredUsersStore[idx] = normalizeUserEntry(registeredUsersStore[idx]);
       scheduleLocalBackup(1200);
-      broadcastUserWalletEvent(registeredUsersStore[idx].user);
+      broadcastUserWalletEvent(registeredUsersStore[idx].user, { walletVersion: wallet.version });
     }
   };
 
-  const executeCrashCashoutForBet = (bet: RsgCrashBet, multToPay: number): { ok: boolean; winAmount: number; multiplier: number; balance?: number; walletVersion?: number } => {
-    if (bet.status !== 'active') return { ok: false, winAmount: 0, multiplier: 0 };
-    const safeMult = Math.max(1.0, Math.min(RSG_CRASH_MAX_MULT, Math.floor(multToPay * 100) / 100));
-    if (safeMult >= globalCrashState.crashAt || globalCrashState.crashAt <= 1.0) {
-      return { ok: false, winAmount: 0, multiplier: 0 };
+  const rsgCoinflipRounds = new Map<number, RsgCoinflipRound>();
+  try {
+    const activeDbRounds = economyDb.getAllActiveCoinflipRounds();
+    for (const r of activeDbRounds) {
+      rsgCoinflipRounds.set(r.userId, r);
     }
-    bet.status = 'cashed';
-    bet.cashoutMult = safeMult;
-    const winAmount = Math.floor(bet.betAmount * safeMult);
-    bet.winAmount = winAmount;
-    const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === bet.userId);
-    const userObj = idx !== -1 ? registeredUsersStore[idx].user : { id: bet.userId };
-    try {
-      const tx = economyDb.executeAtomicGameOps({
-        userId: bet.userId,
-        debitAmount: 0,
-        creditAmount: winAmount,
-        gameKey: 'rsg-crash',
-        debitReason: 'game_bet:rsg-crash',
-        creditReason: 'game_win:rsg-crash',
-        refId: `${bet.betId}:cashout`,
-        idempotencyKey: `${bet.betId}:cashout`,
-        endpoint: '/api/games/rsg-crash/cashout',
-        seedCoins: getUserSeedCoins(userObj),
-        seedDiamonds: getUserSeedDiamonds(userObj),
-        meta: { betAmount: bet.betAmount, multiplier: safeMult, roundId: bet.roundId },
-      });
-      syncRsgUserWallet(bet.userId, tx.wallet);
-      recordVerifiedGameLeaderboardStat('rsg-crash', bet.userId, bet.betAmount, winAmount);
-      broadcastCrashEvent('cashout', true);
-      return { ok: true, winAmount, multiplier: safeMult, balance: tx.wallet.coins, walletVersion: tx.wallet.version };
-    } catch (err) {
-      bet.status = 'active';
-      bet.cashoutMult = null;
-      bet.winAmount = 0;
-      throw err;
-    }
-  };
-
-  const settleGlobalCrashRound = (finalCrashAt: number) => {
-    if (globalCrashState.settled) return;
-    globalCrashState.settled = true;
-    const now = Date.now();
-    globalCrashState.phase = 'crash';
-    globalCrashState.phaseStartedAt = now;
-    globalCrashState.phaseEndsAt = now + CRASH_AFTER_MS;
-    globalCrashState.crashAt = finalCrashAt;
-    globalCrashState.lastCrashMult = finalCrashAt;
-
-    for (const bet of rsgCrashBets.values()) {
-      if (bet.roundId === globalCrashState.roundId && (bet.status === 'active' || bet.status === 'queued')) {
-        bet.status = 'crashed';
-        bet.winAmount = 0;
-        recordVerifiedGameLeaderboardStat('rsg-crash', bet.userId, bet.betAmount, 0);
-      }
-    }
-    rsgCrashHistory.push({
-      roundId: globalCrashState.roundId,
-      crashAt: finalCrashAt,
-      ts: now,
-    });
-    if (rsgCrashHistory.length > CRASH_HISTORY_LIMIT) {
-      rsgCrashHistory.splice(0, rsgCrashHistory.length - CRASH_HISTORY_LIMIT);
-    }
-    broadcastCrashEvent('crash', true);
-  };
-
-  const tickGlobalCrash = () => {
-    const now = Date.now();
-    if (globalCrashState.phase === 'wait') {
-      if (now >= globalCrashState.phaseEndsAt) {
-        globalCrashState.phase = 'launch';
-        globalCrashState.phaseStartedAt = now;
-        globalCrashState.phaseEndsAt = now + CRASH_LAUNCH_MS;
-        globalCrashState.crashAt = rollCrashPointCSPRNG();
-        globalCrashState.settled = false;
-        broadcastCrashEvent('launch', true);
-      }
-    } else if (globalCrashState.phase === 'launch') {
-      if (now >= globalCrashState.phaseEndsAt) {
-        globalCrashState.phase = 'fly';
-        globalCrashState.phaseStartedAt = now;
-        globalCrashState.flightStartedAt = now;
-        globalCrashState.phaseEndsAt = 0;
-        for (const bet of rsgCrashBets.values()) {
-          if (bet.roundId === globalCrashState.roundId && bet.status === 'queued') {
-            bet.status = 'active';
-          }
-        }
-        if (globalCrashState.crashAt <= 1.0) {
-          settleGlobalCrashRound(1.0);
-          return;
-        }
-        broadcastCrashEvent('fly', true);
-      }
-    } else if (globalCrashState.phase === 'fly') {
-      const elapsed = Math.max(0, (now - globalCrashState.flightStartedAt) / 1000);
-      const liveMult = Math.min(RSG_CRASH_MAX_MULT, Math.exp(RSG_CRASH_GROWTH * elapsed));
-
-      // Server-authoritative auto-cashout before checking crash point
-      for (const bet of rsgCrashBets.values()) {
-        if (
-          bet.roundId === globalCrashState.roundId &&
-          bet.status === 'active' &&
-          bet.autoTargetMult &&
-          bet.autoTargetMult >= 1.05 &&
-          liveMult >= bet.autoTargetMult &&
-          bet.autoTargetMult < globalCrashState.crashAt
-        ) {
-          try {
-            executeCrashCashoutForBet(bet, bet.autoTargetMult);
-          } catch {}
-        }
-      }
-
-      if (liveMult >= globalCrashState.crashAt || liveMult >= RSG_CRASH_MAX_MULT) {
-        settleGlobalCrashRound(Math.min(RSG_CRASH_MAX_MULT, globalCrashState.crashAt));
-      }
-    } else if (globalCrashState.phase === 'crash') {
-      if (now >= globalCrashState.phaseEndsAt) {
-        globalCrashState.roundId += 1;
-        globalCrashState.phase = 'wait';
-        globalCrashState.phaseStartedAt = now;
-        globalCrashState.phaseEndsAt = now + CRASH_WAIT_MS;
-        globalCrashState.flightStartedAt = 0;
-        globalCrashState.settled = false;
-        pruneRsgSessions();
-        broadcastCrashEvent('wait', true);
-      }
-    }
-  };
-
-  const globalCrashTimer = setInterval(tickGlobalCrash, 150);
-  if (typeof (globalCrashTimer as any).unref === 'function') {
-    (globalCrashTimer as any).unref();
+  } catch (err) {
+    console.error("[Coinflip] Failed to hydrate rounds from DB:", err);
   }
 
-  // --- CRASH (GLOBAL SYNCHRONIZED SYSTEM) ---
+  const pruneRsgSessions = () => {
+    const cutoff = Date.now() - 25 * 60 * 1000;
+    for (const [uid, r] of rsgCoinflipRounds.entries()) {
+      if (r.createdAt < cutoff && !r.active) {
+        rsgCoinflipRounds.delete(uid);
+        try { economyDb.deleteCoinflipRound(uid); } catch {}
+      }
+    }
+  };
+
+  const crashPolicy = getRegisteredGamePolicy('rsg-crash')!;
+  const crashEngine = new CrashGameEngine({
+    db: economyDb,
+    waitMs: CRASH_WAIT_MS,
+    lockedMs: CRASH_LOCKED_MS,
+    afterMs: CRASH_AFTER_MS,
+    historyLimit: CRASH_HISTORY_LIMIT,
+    tickBroadcastMs: 150,
+    minBet: crashPolicy.minBet,
+    maxBet: crashPolicy.maxBet,
+    getUserProfile: (uid) => {
+      const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
+      if (idx === -1 || !registeredUsersStore[idx]?.user) return null;
+      const u = registeredUsersStore[idx].user;
+      return {
+        userName: String(u.name || 'لاعب').slice(0, 32),
+        userAvatar: String(u.avatar || '').slice(0, 500),
+        seedCoins: getUserSeedCoins(u),
+        seedDiamonds: getUserSeedDiamonds(u),
+      };
+    },
+    onWalletSync: (uid, wallet) => {
+      syncRsgUserWallet(uid, wallet);
+    },
+    onLeaderboardStat: (uid, wager, winAmount) => {
+      recordVerifiedGameLeaderboardStat('rsg-crash', uid, wager, winAmount);
+    },
+    onBroadcast: (event, state) => {
+      broadcastGlobalWs({
+        type: 'rsg-crash-event',
+        event,
+        state,
+      });
+    },
+  });
+  crashEngine.startLoop(150);
+
+  // --- CRASH (CENTRALIZED SINGLE-SOURCE-OF-TRUTH ENGINE + SQLITE) ---
   app.get("/api/games/rsg-crash/state", (req, res) => {
     const caller = getVerifiedCaller(req);
     const uid = caller ? Number(caller.id) : undefined;
-    const state = getPublicCrashState(uid);
+    const state = crashEngine.getPublicState(uid);
     if (caller && uid) {
       const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
       return res.json({ status: "ok", ...state, userId: uid, balance: wallet.coins, walletVersion: wallet.version });
@@ -7875,7 +8010,18 @@ async function startServer() {
       userId: uid,
       balance: wallet.coins,
       walletVersion: wallet.version,
-      state: getPublicCrashState(uid),
+      state: crashEngine.getPublicState(uid),
+    });
+  });
+
+  app.get("/api/games/rsg-crash/history", (req, res) => {
+    const caller = getVerifiedCaller(req);
+    const uid = caller ? Number(caller.id) : 0;
+    const hist = crashEngine.getHistory(uid, 30);
+    return res.json({
+      status: "ok",
+      rounds: hist.rounds,
+      myBets: hist.myBets,
     });
   });
 
@@ -7884,165 +8030,58 @@ async function startServer() {
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
     if (!enforceGameRateLimit(res, uid, 'rsg-crash')) return;
-    if (inFlightCrashActions.has(uid)) {
-      return res.status(409).json({ error: "جاري معالجة طلبك السابق، انتظر لحظة" });
-    }
-    inFlightCrashActions.add(uid);
     try {
       pruneRsgSessions();
-      const now = Date.now();
-      // Strict betting window check: allow bets ONLY during the 15s wait phase (no next-round queuing)
-      if (globalCrashState.phase !== 'wait' || now >= globalCrashState.phaseEndsAt) {
-        return res.status(409).json({ error: "انتهت مهلة الرهان لهذه الجولة، انتظر الجولة القادمة" });
-      }
-      const policy = getRegisteredGamePolicy('rsg-crash')!;
-      const check = isValidGameBetAmount(policy, req.body?.betAmount);
+      const check = isValidGameBetAmount(crashPolicy, req.body?.betAmount);
       if (!check.valid) return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
-      const panelId = Number(req.body?.panelId) === 2 ? 2 : 1;
-      const targetRoundId = globalCrashState.roundId;
-      const rawAuto = Number(req.body?.autoTargetMult);
-      const autoTargetMult = Number.isFinite(rawAuto) && rawAuto >= 1.05 && rawAuto <= RSG_CRASH_MAX_MULT
-        ? Math.round(rawAuto * 100) / 100
-        : null;
 
-      // Strict 1-bet-per-round rule across BOTH panels (including queued, active, cashed, and crashed)
-      for (const existing of rsgCrashBets.values()) {
-        if (
-          existing.userId === uid &&
-          existing.roundId === targetRoundId &&
-          existing.status !== 'cancelled'
-        ) {
-          return res.status(409).json({ error: "يمكنك وضع رهان واحد فقط في كل جولة" });
-        }
-      }
-      const betId = `cr_${uid}_${panelId}_${targetRoundId}_${now}_${crypto.randomBytes(3).toString('hex')}`;
-      const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
-      const userObj = idx !== -1 ? registeredUsersStore[idx].user : caller;
-      const userName = String(userObj?.name || caller?.name || 'لاعب').slice(0, 32);
-      const userAvatar = String(userObj?.avatar || caller?.avatar || '').slice(0, 500);
-      const tx = economyDb.executeAtomicGameOps({
+      const panelId = Number(req.body?.panelId) === 2 ? 2 : 1;
+      const clientIdem =
+        (typeof req.body?.clientRequestId === 'string' && req.body.clientRequestId.trim()) ||
+        getRequestIdemKey(req);
+      const result = crashEngine.placeBet({
         userId: uid,
-        debitAmount: check.amount,
-        creditAmount: 0,
-        gameKey: 'rsg-crash',
-        debitReason: 'game_bet:rsg-crash',
-        creditReason: 'game_win:rsg-crash',
-        refId: betId,
-        idempotencyKey: betId,
-        endpoint: '/api/games/rsg-crash/bet',
-        seedCoins: getUserSeedCoins(userObj),
-        seedDiamonds: getUserSeedDiamonds(userObj),
-        meta: { betAmount: check.amount, panelId, roundId: targetRoundId, autoTargetMult },
-      });
-      const newBet: RsgCrashBet = {
-        betId,
-        roundId: targetRoundId,
-        userId: uid,
-        userName,
-        userAvatar,
-        panelId,
+        userName: String(caller?.name || 'لاعب'),
+        userAvatar: String(caller?.avatar || ''),
         betAmount: check.amount,
-        autoTargetMult,
-        status: 'queued',
-        cashoutMult: null,
-        winAmount: 0,
-        createdAt: now,
-      };
-      rsgCrashBets.set(betId, newBet);
-      syncRsgUserWallet(uid, tx.wallet);
-      broadcastCrashEvent('bet', true);
-      return res.json({
-        status: "ok",
-        betId,
-        roundId: targetRoundId,
-        queuedForNext: false,
         panelId,
-        betAmount: check.amount,
-        autoTargetMult,
-        balance: tx.wallet.coins,
-        walletVersion: tx.wallet.version,
-        state: getPublicCrashState(uid),
+        autoTargetMult: req.body?.autoTargetMult ?? null,
+        clientRequestId: clientIdem || undefined,
+        idempotencyKey: clientIdem || undefined,
+        seedCoins: getUserSeedCoins(caller),
+        seedDiamonds: getUserSeedDiamonds(caller),
       });
+      return res.json(result);
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر تسجيل رهان كراش");
-    } finally {
-      inFlightCrashActions.delete(uid);
     }
   });
 
+  // Strict rule: Once confirmed and locked, a Crash bet CANNOT be cancelled (HTTP 403).
   app.post("/api/games/rsg-crash/cancel", (req, res) => {
     const caller = getVerifiedCaller(req);
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
-    const uid = Number(caller.id);
-    if (!enforceGameRateLimit(res, uid, 'rsg-crash')) return;
-    if (inFlightCrashActions.has(uid)) {
-      return res.status(409).json({ error: "جاري معالجة طلبك السابق، انتظر لحظة" });
-    }
-    inFlightCrashActions.add(uid);
-    const betId = String(req.body?.betId || '');
-    const bet = rsgCrashBets.get(betId);
-    try {
-      const now = Date.now();
-      const canCancel =
-        bet &&
-        bet.userId === uid &&
-        bet.status === 'queued' &&
-        bet.roundId === globalCrashState.roundId &&
-        globalCrashState.phase === 'wait' &&
-        now < globalCrashState.phaseEndsAt;
-      if (!canCancel || !bet) {
-        return res.status(409).json({ error: "لا يمكن إلغاء الرهان بعد إغلاق باب الرهانات" });
-      }
-      bet.status = 'cancelled';
-      const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
-      try {
-        const tx = economyDb.executeAtomicGameOps({
-          userId: uid,
-          debitAmount: 0,
-          creditAmount: bet.betAmount,
-          gameKey: 'rsg-crash',
-          debitReason: 'game_bet:rsg-crash',
-          creditReason: 'game_refund:rsg-crash',
-          refId: `${betId}:cancel`,
-          idempotencyKey: `${betId}:cancel`,
-          endpoint: '/api/games/rsg-crash/cancel',
-          seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
-          seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
-        });
-        syncRsgUserWallet(uid, tx.wallet);
-        broadcastCrashEvent('cancel', true);
-        return res.json({
-          status: "ok",
-          refunded: bet.betAmount,
-          balance: tx.wallet.coins,
-          walletVersion: tx.wallet.version,
-          state: getPublicCrashState(uid),
-        });
-      } catch (err) {
-        bet.status = 'queued';
-        throw err;
-      }
-    } catch (err) {
-      return sendEconomyTxError(res, err, "تعذر إلغاء الرهان");
-    } finally {
-      inFlightCrashActions.delete(uid);
-    }
+    return res.status(403).json({
+      error: "لا يمكن إلغاء الرهان بعد تثبيته",
+      state: crashEngine.getPublicState(Number(caller.id)),
+    });
   });
 
   app.post("/api/games/rsg-crash/launch", (req, res) => {
     const caller = getVerifiedCaller(req);
     const uid = caller ? Number(caller.id) : undefined;
-    return res.json({ status: "ok", state: getPublicCrashState(uid) });
+    return res.json({ status: "ok", state: crashEngine.getPublicState(uid) });
   });
 
   app.post("/api/games/rsg-crash/check", (req, res) => {
     const caller = getVerifiedCaller(req);
     const uid = caller ? Number(caller.id) : undefined;
-    const state = getPublicCrashState(uid);
+    const state = crashEngine.getPublicState(uid);
+    const snap = crashEngine.getSnapshotSummary();
     const response: any = {
       status: "ok",
-      crashed: globalCrashState.phase === 'crash',
-      crashAt: globalCrashState.phase === 'crash' ? globalCrashState.crashAt : null,
+      crashed: snap.engineState === 'CRASHED' || snap.engineState === 'SETTLED',
+      crashAt: snap.crashAt,
       state,
     };
     if (caller && uid) {
@@ -8053,97 +8092,32 @@ async function startServer() {
     return res.json(response);
   });
 
+  app.get("/api/games/rsg-crash/verify", (req, res) => {
+    try {
+      const rawRoundId = Number(req.query?.roundId);
+      const result = crashEngine.verifyRound(rawRoundId);
+      return res.json(result);
+    } catch (err) {
+      return sendEconomyTxError(res, err, "تعذر التحقق من الجولة");
+    }
+  });
+
   app.post("/api/games/rsg-crash/cashout", (req, res) => {
     const caller = getVerifiedCaller(req);
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
     if (!enforceGameRateLimit(res, uid, 'rsg-crash')) return;
-    if (inFlightCrashActions.has(uid)) {
-      return res.status(409).json({ error: "جاري معالجة السحب، انتظر لحظة" });
-    }
-    inFlightCrashActions.add(uid);
     try {
-      const betId = String(req.body?.betId || '');
-      const bet = rsgCrashBets.get(betId);
-      // Explicit idempotent response if bet was already cashed out (manual or server auto-collect)
-      if (bet && bet.userId === uid && bet.roundId === globalCrashState.roundId && bet.status === 'cashed') {
-        const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
-        return res.json({
-          status: "ok",
-          alreadyCashed: true,
-          crashed: false,
-          multiplier: bet.cashoutMult || 1,
-          winAmount: bet.winAmount,
-          profit: Math.max(0, bet.winAmount - bet.betAmount),
-          balance: wallet.coins,
-          walletVersion: wallet.version,
-          state: getPublicCrashState(uid),
-        });
-      }
-      if (!bet || bet.userId !== uid || bet.roundId !== globalCrashState.roundId || bet.status !== 'active' || globalCrashState.phase !== 'fly') {
-        const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
-        return res.json({
-          status: "ok",
-          crashed: globalCrashState.phase === 'crash' || bet?.status === 'crashed',
-          crashAt: globalCrashState.phase === 'crash' ? globalCrashState.crashAt : null,
-          winAmount: 0,
-          balance: wallet.coins,
-          walletVersion: wallet.version,
-          state: getPublicCrashState(uid),
-        });
-      }
-      const elapsed = Math.max(0, (Date.now() - globalCrashState.flightStartedAt) / 1000);
-      const liveMult = Math.min(RSG_CRASH_MAX_MULT, Math.exp(RSG_CRASH_GROWTH * elapsed));
-      // Honor only the server-stored autoTargetMult (never an unverified client override)
-      const multToCheck =
-        bet.autoTargetMult && bet.autoTargetMult >= 1.05 && liveMult >= bet.autoTargetMult && bet.autoTargetMult < globalCrashState.crashAt
-          ? bet.autoTargetMult
-          : liveMult;
-      const safeMult = Math.floor(multToCheck * 100) / 100;
-
-      if (safeMult >= globalCrashState.crashAt || liveMult >= globalCrashState.crashAt || globalCrashState.crashAt <= 1.0) {
-        settleGlobalCrashRound(globalCrashState.crashAt);
-        const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
-        return res.json({
-          status: "ok",
-          crashed: true,
-          crashAt: globalCrashState.crashAt,
-          winAmount: 0,
-          balance: wallet.coins,
-          walletVersion: wallet.version,
-          state: getPublicCrashState(uid),
-        });
-      }
-
-      const paid = executeCrashCashoutForBet(bet, safeMult);
-      if (!paid.ok) {
-        settleGlobalCrashRound(globalCrashState.crashAt);
-        const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
-        return res.json({
-          status: "ok",
-          crashed: true,
-          crashAt: globalCrashState.crashAt,
-          winAmount: 0,
-          balance: wallet.coins,
-          walletVersion: wallet.version,
-          state: getPublicCrashState(uid),
-        });
-      }
-      return res.json({
-        status: "ok",
-        alreadyCashed: false,
-        crashed: false,
-        multiplier: paid.multiplier,
-        winAmount: paid.winAmount,
-        profit: Math.max(0, paid.winAmount - bet.betAmount),
-        balance: paid.balance,
-        walletVersion: paid.walletVersion,
-        state: getPublicCrashState(uid),
+      const betId = req.body?.betId ? String(req.body.betId) : undefined;
+      const result = crashEngine.cashout({
+        userId: uid,
+        betId,
+        seedCoins: getUserSeedCoins(caller),
+        seedDiamonds: getUserSeedDiamonds(caller),
       });
+      return res.json(result);
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر سحب الأرباح");
-    } finally {
-      inFlightCrashActions.delete(uid);
     }
   });
 
@@ -8153,7 +8127,14 @@ async function startServer() {
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
     const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
-    const round = rsgCoinflipRounds.get(uid);
+    let round = rsgCoinflipRounds.get(uid);
+    if (!round) {
+      const dbRound = economyDb.getCoinflipRound(uid);
+      if (dbRound && dbRound.active) {
+        rsgCoinflipRounds.set(uid, dbRound);
+        round = dbRound;
+      }
+    }
     return res.json({
       status: "ok",
       balance: wallet.coins,
@@ -8175,6 +8156,11 @@ async function startServer() {
     const policy = getRegisteredGamePolicy('rsg-coinflip')!;
     const check = isValidGameBetAmount(policy, req.body?.betAmount);
     if (!check.valid) return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
+    const idemKey = getRequestIdemKey(req);
+    if (idemKey) {
+      const cached = economyDb.getCachedIdempotency(idemKey, uid, '/api/games/rsg-coinflip/start');
+      if (cached) return res.json(cached);
+    }
     const roundId = `cf_${uid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
     try {
@@ -8186,14 +8172,20 @@ async function startServer() {
         debitReason: 'game_bet:rsg-coinflip',
         creditReason: 'game_win:rsg-coinflip',
         refId: roundId,
-        idempotencyKey: roundId,
+        idempotencyKey: idemKey || roundId,
         endpoint: '/api/games/rsg-coinflip/start',
         seedCoins: getUserSeedCoins(idx !== -1 ? registeredUsersStore[idx].user : caller),
         seedDiamonds: getUserSeedDiamonds(idx !== -1 ? registeredUsersStore[idx].user : caller),
       });
-      rsgCoinflipRounds.set(uid, { roundId, userId: uid, betAmount: check.amount, streak: 0, hist: [], active: true, createdAt: Date.now() });
+      const newRound = { roundId, userId: uid, betAmount: check.amount, streak: 0, hist: [], active: true, createdAt: Date.now() };
+      rsgCoinflipRounds.set(uid, newRound);
+      try { economyDb.saveCoinflipRound(newRound); } catch (e) { console.error("[Coinflip] DB save error:", e); }
       syncRsgUserWallet(uid, tx.wallet);
-      return res.json({ status: "ok", roundId, betAmount: check.amount, balance: tx.wallet.coins, walletVersion: tx.wallet.version });
+      const resp = { status: "ok", roundId, betAmount: check.amount, balance: tx.wallet.coins, walletVersion: tx.wallet.version };
+      if (idemKey) {
+        economyDb.saveIdempotency(idemKey, uid, '/api/games/rsg-coinflip/start', resp);
+      }
+      return res.json(resp);
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر بدء جولة العملة");
     }
@@ -8204,7 +8196,14 @@ async function startServer() {
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
     if (!enforceGameRateLimit(res, uid, 'rsg-coinflip')) return;
-    const round = rsgCoinflipRounds.get(uid);
+    let round = rsgCoinflipRounds.get(uid);
+    if (!round) {
+      const dbRound = economyDb.getCoinflipRound(uid);
+      if (dbRound && dbRound.active) {
+        rsgCoinflipRounds.set(uid, dbRound);
+        round = dbRound;
+      }
+    }
     if (!round || !round.active || (req.body?.roundId && req.body.roundId !== round.roundId)) {
       return res.status(404).json({ error: "لا توجد جولة نشطة" });
     }
@@ -8217,6 +8216,7 @@ async function startServer() {
       const potentialWin = Math.floor(round.betAmount * mult);
       if (round.streak >= RSG_COINFLIP_MAX_FLIPS) {
         round.active = false;
+        try { economyDb.deleteCoinflipRound(uid); } catch {}
         const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
         try {
           const tx = economyDb.executeAtomicGameOps({
@@ -8240,10 +8240,12 @@ async function startServer() {
           return sendEconomyTxError(res, err, "تعذر صرف الجائزة");
         }
       }
+      try { economyDb.saveCoinflipRound(round); } catch {}
       const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
       return res.json({ status: "ok", won: true, result, streak: round.streak, multiplier: mult, potentialWin, autoCashout: false, balance: wallet.coins, walletVersion: wallet.version });
     }
     round.active = false;
+    try { economyDb.deleteCoinflipRound(uid); } catch {}
     recordVerifiedGameLeaderboardStat('rsg-coinflip', uid, round.betAmount, 0);
     const wallet = economyDb.ensureWallet(uid, getUserSeedCoins(caller), getUserSeedDiamonds(caller));
     return res.json({ status: "ok", won: false, result, streak: 0, lossAmount: round.betAmount, balance: wallet.coins, walletVersion: wallet.version });
@@ -8253,11 +8255,19 @@ async function startServer() {
     const caller = getVerifiedCaller(req);
     if (!caller) return res.status(401).json({ error: "يرجى تسجيل الدخول أولاً" });
     const uid = Number(caller.id);
-    const round = rsgCoinflipRounds.get(uid);
+    let round = rsgCoinflipRounds.get(uid);
+    if (!round) {
+      const dbRound = economyDb.getCoinflipRound(uid);
+      if (dbRound && dbRound.active) {
+        rsgCoinflipRounds.set(uid, dbRound);
+        round = dbRound;
+      }
+    }
     if (!round || !round.active || round.streak <= 0) {
       return res.status(400).json({ error: "لا توجد أرباح قابلة للسحب" });
     }
     round.active = false;
+    try { economyDb.deleteCoinflipRound(uid); } catch {}
     const mult = getCoinflipMultiplier(round.streak);
     const winAmount = Math.floor(round.betAmount * mult);
     const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
@@ -8294,12 +8304,17 @@ async function startServer() {
     if (!check.valid) return res.status(400).json({ error: "قيمة الرهان غير صالحة" });
     const rawPicks = Array.isArray(req.body?.picks) ? req.body.picks.slice(0, RSG_COINFLIP_MAX_FLIPS) : [];
     if (rawPicks.length < 1) return res.status(400).json({ error: "اختر عملة واحدة على الأقل" });
+    const idemKey = getRequestIdemKey(req);
+    if (idemKey) {
+      const cached = economyDb.getCachedIdempotency(idemKey, uid, '/api/games/rsg-coinflip/auto-round');
+      if (cached) return res.json(cached);
+    }
     const picks: Array<'heads' | 'tails'> = rawPicks.map((p: any) => (p === 'tails' ? 'tails' : 'heads'));
     const results: Array<'heads' | 'tails'> = picks.map(() => rollCoinflipSideCSPRNG());
     const won = results.every((r, i) => r === picks[i]);
     const mult = getCoinflipMultiplier(picks.length);
     const winAmount = won ? Math.floor(check.amount * mult) : 0;
-    const refId = `cfa_${uid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const refId = idemKey || `cfa_${uid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
     try {
       const tx = economyDb.executeAtomicGameOps({
@@ -8318,7 +8333,11 @@ async function startServer() {
       });
       syncRsgUserWallet(uid, tx.wallet);
       recordVerifiedGameLeaderboardStat('rsg-coinflip', uid, check.amount, winAmount);
-      return res.json({ status: "ok", results, won, multiplier: mult, winAmount, balance: tx.wallet.coins, walletVersion: tx.wallet.version });
+      const resp = { status: "ok", results, won, multiplier: mult, winAmount, balance: tx.wallet.coins, walletVersion: tx.wallet.version };
+      if (idemKey) {
+        economyDb.saveIdempotency(idemKey, uid, '/api/games/rsg-coinflip/auto-round', resp);
+      }
+      return res.json(resp);
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر تنفيذ جولة العملة التلقائية");
     }
@@ -8352,9 +8371,12 @@ async function startServer() {
     ).slice(0, 10) as number[];
     if (picks.length < 1) return res.status(400).json({ error: "اختر من رقم واحد إلى 10 أرقام أولاً" });
     const level = Math.max(0, Math.min(3, Math.floor(Number(req.body?.level) || 0)));
+    const idemKey = getRequestIdemKey(req) || `kn_${uid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const cached = economyDb.getCachedIdempotency(idemKey, uid, '/api/games/rsg-keno/play');
+    if (cached) return res.json(cached);
+
     const outcome = drawKenoCSPRNG(picks, level);
     const winAmount = Math.floor(check.amount * outcome.multiplier);
-    const idemKey = getRequestIdemKey(req) || `kn_${uid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const idx = registeredUsersStore.findIndex((u: any) => u?.user && Number(u.user.id) === uid);
     try {
       const tx = economyDb.executeAtomicGameOps({
@@ -8373,7 +8395,7 @@ async function startServer() {
       });
       syncRsgUserWallet(uid, tx.wallet);
       recordVerifiedGameLeaderboardStat('rsg-keno', uid, check.amount, winAmount);
-      return res.json({
+      const responsePayload = {
         status: "ok",
         pool: outcome.pool,
         hits: outcome.hits,
@@ -8382,7 +8404,9 @@ async function startServer() {
         winAmount,
         balance: tx.wallet.coins,
         walletVersion: tx.wallet.version,
-      });
+      };
+      economyDb.saveIdempotency(idemKey, uid, '/api/games/rsg-keno/play', responsePayload);
+      return res.json(responsePayload);
     } catch (err) {
       return sendEconomyTxError(res, err, "تعذر تنفيذ سحب كينو");
     }
@@ -8472,18 +8496,109 @@ async function startServer() {
     });
   });
 
+  // Authoritative recoverable room session lookup (used on app reopen / WebView reload / reboot)
+  app.get("/api/rooms/session/current", (req, res) => {
+    const verifiedCaller = getVerifiedCaller(req);
+    const rawQueryUid = req.query.userId ? String(req.query.userId).trim() : '';
+    const resolvedUidNum = verifiedCaller?.id
+      ? Number(verifiedCaller.id)
+      : rawQueryUid && !isNaN(Number(rawQueryUid))
+        ? resolveMigratedUserId(Number(rawQueryUid))
+        : 0;
+    const callerIdStr = verifiedCaller?.id ? String(verifiedCaller.id) : '';
+    // Require authenticated caller token OR disallow probing arbitrary users if callerId mismatches
+    if (!verifiedCaller) {
+      return res.status(401).json({ status: "ok", canRecover: false, reason: "unauthorized" });
+    }
+    if (rawQueryUid && callerIdStr && rawQueryUid !== callerIdStr && String(resolvedUidNum) !== callerIdStr) {
+      return res.status(403).json({ status: "ok", canRecover: false, reason: "forbidden" });
+    }
+    const result = getRecoverableUserRoomSession(callerIdStr);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      status: "ok",
+      serverNow: Date.now(),
+      roomCounts: getOnlineRoomCounts(),
+      ...result,
+    });
+  });
+
+  // Soft disconnect endpoint (used on pagehide / beforeunload / Android onTaskRemoved).
+  // Preserves room membership for 6h recovery and mic seat for 3m grace without wiping the room session.
+  app.post("/api/rooms/:roomId/disconnect", (req, res) => {
+    const roomIdStr = String(req.params.roomId || '').trim();
+    const roomIdNum = Number(roomIdStr);
+    const { userId, sessionId, isMinimized } = req.body || {};
+    if (!roomIdStr || isNaN(roomIdNum)) {
+      return res.status(400).json({ error: "Invalid roomId" });
+    }
+    const verifiedCaller = getVerifiedCaller(req);
+    const rawUidNum = verifiedCaller?.id ? Number(verifiedCaller.id) : Number(userId || 0);
+    const resolvedUidNum = Number.isFinite(rawUidNum) && rawUidNum > 0 ? resolveMigratedUserId(rawUidNum) : 0;
+    const targetUid = resolvedUidNum > 0 ? String(resolvedUidNum) : String(userId || '').trim();
+    if (!targetUid || targetUid === '0') {
+      return res.status(400).json({ error: "Invalid userId" });
+    }
+
+    const existingSess = userRoomSessionsStore[targetUid];
+    const hasMatchingSessionSecret = Boolean(sessionId && existingSess?.sessionId && sessionId === existingSess.sessionId);
+    // Allow either authenticated caller matching targetUid OR matching server-issued sessionId (for sendBeacon)
+    if (!verifiedCaller && !hasMatchingSessionSecret) {
+      return res.status(403).json({ error: "Unauthorized disconnect" });
+    }
+    if (verifiedCaller && String(verifiedCaller.id) !== targetUid && !verifyOwnerCaller(req)) {
+      return res.status(403).json({ error: "Forbidden disconnect" });
+    }
+    // If a newer session superseded this beacon's sessionId, ignore it cleanly!
+    if (sessionId && existingSess?.sessionId && sessionId !== existingSess.sessionId) {
+      return res.json({ status: "ok", ignoredStaleSession: true });
+    }
+
+    markUserRoomSessionDisconnected(targetUid, roomIdNum, {
+      sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+      isMinimized: typeof isMinimized === 'boolean' ? isMinimized : undefined,
+    });
+    markUserSeatConnectionState(roomIdStr, targetUid, 'offline_reserved');
+
+    const roomSockets = getRoomPeerSockets(roomIdStr);
+    if (roomSockets) {
+      for (const peerWs of Array.from(roomSockets)) {
+        const peer = activePeers.get(peerWs);
+        if (peer && String(peer.userId) === targetUid) {
+          peer.roomId = "";
+          peer.isMicOn = false;
+          peer.isSpeaking = false;
+          removePeerFromRoomIndex(peerWs);
+          try { peerWs.close(4002, 'client_disconnect'); } catch {}
+        }
+      }
+    }
+    void cloudflareSfu.closeUserSessionsInRoom(roomIdStr, targetUid);
+    broadcastRoomAudioCodecMode(roomIdStr);
+    return res.json({ status: "ok", recoverable: true });
+  });
+
   // Authoritative HTTP Room Join, Heartbeat & Leave (ensures instant shared state even before WebSocket settles or during gameplay)
   app.post("/api/rooms/:roomId/join", (req, res) => {
     const roomIdStr = String(req.params.roomId || '').trim();
     const roomIdNum = Number(roomIdStr);
-    const { user, roomMeta, triggerEntrance, passcode } = req.body || {};
+    const { user, roomMeta, triggerEntrance, passcode, isReconnect, sessionId, isMinimized } = req.body || {};
     if (!roomIdStr || isNaN(roomIdNum)) {
       return res.status(400).json({ error: "Invalid roomId" });
     }
 
-    const storedRoomMeta = roomsStore.find((r: any) => Number(r.id) === roomIdNum) || roomMeta;
+    const existingStoredRoom = roomsStore.find((r: any) => Number(r.id) === roomIdNum);
+    if (isReconnect === true && !existingStoredRoom) {
+      if (user?.id) clearUserRoomSession(user.id, roomIdNum);
+      return res.status(404).json({
+        error: "الغرفة السابقة لم تعد موجودة أو تم حذفها",
+        roomNotFound: true,
+      });
+    }
+    const storedRoomMeta = existingStoredRoom || roomMeta;
     const detail = ensureRoomDetail(roomIdNum, storedRoomMeta);
 
+    let activeSession: UserRoomSession | null = null;
     if (user && user.id && Number(user.id) > 0) {
       const uIdStr = String(user.id);
       const isMod = isRoomModerator(storedRoomMeta, uIdStr);
@@ -8534,7 +8649,15 @@ async function startServer() {
       const entKey = `${roomIdStr}:${uIdStr}`;
       const lastBroadcastAt = recentRoomEntranceBroadcastAt.get(entKey) || 0;
       const shouldBroadcastEntrance =
-        !isVipGhostActive && (triggerEntrance === true || (triggerEntrance !== false && wasAbsent));
+        !isVipGhostActive &&
+        isReconnect !== true &&
+        (triggerEntrance === true || (triggerEntrance !== false && wasAbsent));
+      activeSession = upsertUserRoomSession(uIdStr, roomIdNum, {
+        isReconnect: isReconnect === true,
+        sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+        roomMeta: storedRoomMeta,
+        isMinimized: typeof isMinimized === 'boolean' ? isMinimized : undefined,
+      });
 
       const resolvedUserName = regUser?.name || user.name || `عضو #${uIdStr}`;
       const resolvedUserAvatar = regUser?.avatar || user.avatar || '';
@@ -8582,6 +8705,9 @@ async function startServer() {
       status: "ok",
       roomId: roomIdNum,
       serverNow: Date.now(),
+      sessionId: activeSession?.sessionId || null,
+      session: activeSession || null,
+      room: existingStoredRoom ? sanitizeRoomForPublic(existingStoredRoom, user?.id ? String(user.id) : undefined) : undefined,
       detail: roomDetailsStore[roomIdNum],
       participants: getRoomParticipants(roomIdStr),
       roomCounts: getOnlineRoomCounts()
@@ -8636,8 +8762,9 @@ async function startServer() {
     );
   }
 
-  app.get("/api/sfu/status", (_req, res) => {
-    res.json(cloudflareSfu.getPublicStatus());
+  app.get("/api/sfu/status", (req, res) => {
+    const roomId = typeof req.query?.roomId === "string" ? req.query.roomId.trim() : undefined;
+    res.json(cloudflareSfu.getPublicStatus(roomId || undefined));
   });
 
   app.post("/api/sfu/session", async (req, res) => {
@@ -8651,24 +8778,35 @@ async function startServer() {
     if (!access.ok) {
       return res.status(access.status).json({ error: access.error });
     }
-    if (cloudflareSfu.getActiveMode() !== "cloudflare") {
+    const roomState = cloudflareSfu.getRoomModeState(roomIdStr);
+    if (roomState.mode !== "cloudflare") {
       return res.status(503).json({
         mode: "websocket",
+        modeVersion: roomState.version,
+        reason: roomState.reason,
         fallback: true,
-        error: cloudflareSfu.isQuotaExceeded() ? "quota_exceeded" : "sfu_not_configured",
+        error: cloudflareSfu.isQuotaExceeded() ? "quota_exceeded" : roomState.reason || "sfu_unavailable",
       });
     }
     try {
       const { session, sessionDescription } = await cloudflareSfu.createSession(userIdStr, roomIdStr);
       res.json({
         mode: "cloudflare",
+        modeVersion: roomState.version,
         sessionId: session.sessionId,
         sessionDescription,
         publishers: cloudflareSfu.getRoomPublishers(roomIdStr),
       });
     } catch (err: any) {
       console.warn("[Cloudflare SFU] Session creation failed:", err?.message || "unknown");
-      res.status(503).json({ mode: "websocket", fallback: true, error: "sfu_session_failed" });
+      const nextState = cloudflareSfu.recordRoomSfuError(roomIdStr, err);
+      res.status(503).json({
+        mode: "websocket",
+        modeVersion: nextState.version,
+        reason: nextState.reason,
+        fallback: true,
+        error: "sfu_session_failed",
+      });
     }
   });
 
@@ -8694,8 +8832,15 @@ async function startServer() {
     if (!mid || mid.length > 64 || !isValidSdpObject(sd)) {
       return res.status(400).json({ error: "بيانات مسار الصوت غير صالحة" });
     }
-    if (cloudflareSfu.getActiveMode() !== "cloudflare") {
-      return res.status(503).json({ mode: "websocket", fallback: true, error: "sfu_unavailable" });
+    const roomState = cloudflareSfu.getRoomModeState(roomIdStr);
+    if (roomState.mode !== "cloudflare") {
+      return res.status(503).json({
+        mode: "websocket",
+        modeVersion: roomState.version,
+        reason: roomState.reason,
+        fallback: true,
+        error: "sfu_unavailable",
+      });
     }
     try {
       const result = await cloudflareSfu.publishTrack(session, mid, sd);
@@ -8718,7 +8863,14 @@ async function startServer() {
       });
     } catch (err: any) {
       console.warn("[Cloudflare SFU] Publish failed:", err?.message || "unknown");
-      res.status(503).json({ mode: "websocket", fallback: true, error: "sfu_publish_failed" });
+      const nextState = cloudflareSfu.recordRoomSfuError(roomIdStr, err);
+      res.status(503).json({
+        mode: "websocket",
+        modeVersion: nextState.version,
+        reason: nextState.reason,
+        fallback: true,
+        error: "sfu_publish_failed",
+      });
     }
   });
 
@@ -8740,8 +8892,15 @@ async function startServer() {
     if (!access.ok) {
       return res.status(access.status).json({ error: access.error });
     }
-    if (cloudflareSfu.getActiveMode() !== "cloudflare") {
-      return res.status(503).json({ mode: "websocket", fallback: true, error: "sfu_unavailable" });
+    const roomState = cloudflareSfu.getRoomModeState(roomIdStr);
+    if (roomState.mode !== "cloudflare") {
+      return res.status(503).json({
+        mode: "websocket",
+        modeVersion: roomState.version,
+        reason: roomState.reason,
+        fallback: true,
+        error: "sfu_unavailable",
+      });
     }
 
     // Strictly authorize every requested track against the active room registry & seat/mute/ban status
@@ -8765,7 +8924,14 @@ async function startServer() {
       res.json(result);
     } catch (err: any) {
       console.warn("[Cloudflare SFU] Subscribe failed:", err?.message || "unknown");
-      res.status(503).json({ mode: "websocket", fallback: true, error: "sfu_subscribe_failed" });
+      const nextState = cloudflareSfu.recordRoomSfuError(roomIdStr, err);
+      res.status(503).json({
+        mode: "websocket",
+        modeVersion: nextState.version,
+        reason: nextState.reason,
+        fallback: true,
+        error: "sfu_subscribe_failed",
+      });
     }
   });
 
@@ -8789,7 +8955,13 @@ async function startServer() {
       res.json(result);
     } catch (err: any) {
       console.warn("[Cloudflare SFU] Renegotiate failed:", err?.message || "unknown");
-      res.status(502).json({ error: "sfu_renegotiate_failed" });
+      const nextState = cloudflareSfu.recordRoomSfuError(roomIdStr, err);
+      res.status(502).json({
+        error: "sfu_renegotiate_failed",
+        mode: nextState.mode,
+        modeVersion: nextState.version,
+        fallback: true,
+      });
     }
   });
 
@@ -8831,6 +9003,37 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Allows authenticated room participants to trigger room-wide failover consensus
+  // when Cloudflare WebRTC ICE/media fails before monthly quota exhaustion.
+  app.post("/api/sfu/report-fallback", (req, res) => {
+    const caller = getCallerUser(req);
+    if (!caller?.id) {
+      return res.status(401).json({ error: "تسجيل الدخول مطلوب" });
+    }
+    const roomIdStr = String(req.body?.roomId || "").trim();
+    const sessionId = String(req.body?.sessionId || "").trim();
+    const reason = String(req.body?.reason || "client_webrtc_failure").slice(0, 64);
+    const userIdStr = String(caller.id);
+
+    const access = checkSfuRoomAccess(roomIdStr, userIdStr);
+    if (!access.ok) {
+      return res.status(access.status).json({ error: access.error });
+    }
+    if (sessionId) {
+      const session = cloudflareSfu.getSession(sessionId);
+      if (session && (session.userId !== userIdStr || session.roomId !== roomIdStr)) {
+        return res.status(403).json({ error: "جلسة الصوت غير صالحة لهذه الغرفة" });
+      }
+    }
+    const nextState = cloudflareSfu.failoverRoom(roomIdStr, reason, { graceCloseMs: 3_500 });
+    res.json({
+      ok: true,
+      mode: nextState.mode,
+      modeVersion: nextState.version,
+      reason: nextState.reason,
+    });
+  });
+
   app.post("/api/sfu/heartbeat", (req, res) => {
     const caller = getCallerUser(req);
     if (!caller?.id) {
@@ -8840,22 +9043,28 @@ async function startServer() {
     const sessionId = String(req.body?.sessionId || "").trim();
     const session = cloudflareSfu.getSession(sessionId);
     if (!session || session.userId !== String(caller.id) || session.roomId !== roomIdStr) {
-      return res.status(404).json({ ok: false });
+      const roomState = cloudflareSfu.getRoomModeState(roomIdStr);
+      return res.status(404).json({ ok: false, mode: roomState.mode, modeVersion: roomState.version, reason: roomState.reason });
     }
     session.lastSeenAt = Date.now();
-    res.json({ ok: true, mode: cloudflareSfu.getActiveMode() });
+    const roomState = cloudflareSfu.getRoomModeState(roomIdStr);
+    res.json({ ok: true, mode: roomState.mode, modeVersion: roomState.version, reason: roomState.reason });
   });
 
   app.post("/api/rooms/:roomId/heartbeat", (req, res) => {
     const roomIdStr = String(req.params.roomId || '').trim();
     const roomIdNum = Number(roomIdStr);
-    const { user } = req.body || {};
+    const { user, isMinimized } = req.body || {};
     if (!roomIdStr || isNaN(roomIdNum)) {
       return res.status(400).json({ error: "Invalid roomId" });
     }
 
     if (user && user.id && Number(user.id) > 0) {
       const wasAbsent = touchHttpRoomPresence(roomIdStr, user);
+      upsertUserRoomSession(user.id, roomIdNum, {
+        isHeartbeat: true,
+        isMinimized: typeof isMinimized === 'boolean' ? isMinimized : undefined,
+      });
       if (wasAbsent) {
         broadcastRoomParticipants(roomIdStr);
         broadcastRoomCountsToAll();
@@ -8874,10 +9083,26 @@ async function startServer() {
 
   app.post("/api/rooms/:roomId/leave", (req, res) => {
     const roomIdStr = String(req.params.roomId || '').trim();
-    const { userId } = req.body || {};
+    const roomIdNum = Number(roomIdStr);
+    const { userId, reason, sessionId } = req.body || {};
     if (roomIdStr && userId) {
       const targetUid = String(userId);
+      const isTemporaryLeave = reason === 'unload' || reason === 'temporary' || reason === 'task_removed';
+      const existingSess = userRoomSessionsStore[targetUid];
+      // Prevent a stale leave/unload beacon from wiping a newly reconnected session
+      if (sessionId && existingSess?.sessionId && sessionId !== existingSess.sessionId) {
+        return res.json({ status: "ok", ignoredStaleSession: true, roomCounts: getOnlineRoomCounts() });
+      }
+      if (isTemporaryLeave) {
+        markUserRoomSessionDisconnected(targetUid, Number.isFinite(roomIdNum) ? roomIdNum : undefined, {
+          sessionId: typeof sessionId === 'string' ? sessionId : undefined,
+        });
+        markUserSeatConnectionState(roomIdStr, targetUid, 'offline_reserved');
+        void cloudflareSfu.closeUserSessionsInRoom(roomIdStr, targetUid);
+        return res.json({ status: "ok", recoverable: true, roomCounts: getOnlineRoomCounts() });
+      }
       clearPendingDisconnectTimer(roomIdStr, targetUid);
+      clearUserRoomSession(targetUid, Number.isFinite(roomIdNum) ? roomIdNum : undefined, typeof sessionId === 'string' ? sessionId : undefined);
       removeHttpRoomPresence(roomIdStr, targetUid);
       const roomSockets = getRoomPeerSockets(roomIdStr);
       if (roomSockets) {
@@ -13392,6 +13617,16 @@ async function startServer() {
       if (isOwner || isStaffRoomMgr) {
         const allowDelete = Boolean(req.body?.allowDelete === true);
         if (allowDelete) {
+          const incomingRoomIds = new Set(rooms.map((r: any) => String(r.id)));
+          const deletedRooms = roomsStore.filter((r: any) => !incomingRoomIds.has(String(r.id)));
+          for (const dr of deletedRooms) {
+            const drId = Number(dr.id);
+            delete roomDetailsStore[drId];
+            lockedRoomIdsStore = lockedRoomIdsStore.filter(id => Number(id) !== drId);
+            httpRoomPresence.delete(String(drId));
+            void deleteRoomFromCloudSql(drId).catch(() => {});
+            broadcastRoomEvent(drId, { type: "room-deleted", roomId: String(drId) });
+          }
           updatedRooms = rooms.map((r: any) => ({ ...r, updatedAt: now }));
         } else {
           // Safe merge: never let a stale/partial client rooms list wipe other users' created rooms
@@ -13426,6 +13661,7 @@ async function startServer() {
         });
       }
       roomsStore = updatedRooms;
+      pruneSessionsForDeletedRooms();
       saveLocalBackup();
       void syncAppDataToCloudSql(buildCloudSqlSyncPayload()).catch((err) => {
         console.error("[Cloud SQL] Immediate room sync flush warning:", err);
@@ -13574,6 +13810,74 @@ async function startServer() {
       rooms: roomsStore.map((r: any) => sanitizeRoomForPublic(r, callerId)),
       roomDetails: roomDetailsStore
     });
+  });
+
+  // Permanently delete a room (Owner, Staff with canManageRooms, or verified room owner)
+  app.delete("/api/rooms/:roomId", async (req, res) => {
+    const roomId = Number(req.params.roomId);
+    if (!Number.isFinite(roomId) || roomId <= 0) {
+      return res.status(400).json({ error: "معرّف الغرفة غير صالح" });
+    }
+    const isOwner = verifyOwnerCaller(req);
+    const isStaffRoomMgr = verifyCallerPermission(req, 'canManageRooms');
+    const verifiedCaller = getVerifiedCaller(req);
+    const callerId = String(verifiedCaller?.id || '').trim();
+
+    const targetRoom = roomsStore.find((r: any) => Number(r.id) === roomId);
+    if (!targetRoom) {
+      // Clean any ghost remnants even if already removed from store
+      delete roomDetailsStore[roomId];
+      lockedRoomIdsStore = lockedRoomIdsStore.filter(id => Number(id) !== roomId);
+      httpRoomPresence.delete(String(roomId));
+      pruneSessionsForDeletedRooms();
+      void deleteRoomFromCloudSql(roomId).catch(() => {});
+      saveLocalBackup();
+      return res.json({ status: "ok", deletedRoomId: roomId });
+    }
+
+    const isRoomOwner = callerId && String(targetRoom.ownerId) === callerId;
+    if (!isOwner && !isStaffRoomMgr && !isRoomOwner) {
+      return res.status(403).json({ error: "صلاحية المالك أو المشرف المخوّل أو صاحب الغرفة مطلوبة لحذف هذه الغرفة" });
+    }
+
+    // 1. Remove from roomsStore
+    roomsStore = roomsStore.filter((r: any) => Number(r.id) !== roomId);
+
+    // 2. Remove room details, locks, and presences
+    delete roomDetailsStore[roomId];
+    lockedRoomIdsStore = lockedRoomIdsStore.filter(id => Number(id) !== roomId);
+    httpRoomPresence.delete(String(roomId));
+    pruneSessionsForDeletedRooms();
+
+    // 3. Close SFU sessions for all peers in that room
+    try {
+      for (const [_, peer] of activePeers.entries()) {
+        if (peer.roomId && String(peer.roomId) === String(roomId)) {
+          void cloudflareSfu.closeUserSessionsInRoom(String(roomId), peer.userId);
+        }
+      }
+    } catch {}
+
+    // 4. Broadcast room-deleted to all connected clients & active peers
+    const deletedEvent = { type: "room-deleted", roomId: String(roomId) };
+    broadcastRoomEvent(roomId, deletedEvent);
+    const deletedWsMsg = JSON.stringify(deletedEvent);
+    for (const [peerWs] of activePeers.entries()) {
+      if (peerWs.readyState === WebSocket.OPEN) {
+        peerWs.send(deletedWsMsg);
+      }
+    }
+
+    // 5. Delete from Cloud SQL
+    void deleteRoomFromCloudSql(roomId).catch((err) => {
+      console.error("[Cloud SQL] Room delete error:", err);
+    });
+
+    // 6. Save local backup & flush sync
+    saveLocalBackup();
+    void syncAppDataToCloudSql(buildCloudSqlSyncPayload()).catch(() => {});
+
+    res.json({ status: "ok", deletedRoomId: roomId });
   });
 
   // Send message inside a room
@@ -14396,6 +14700,7 @@ async function startServer() {
     detail.kickedUsers![tIdStr] = until;
 
     clearPendingDisconnectTimer(String(roomId), tIdStr);
+    clearUserRoomSession(tIdStr, roomId);
     removeHttpRoomPresence(String(roomId), tIdStr);
     vacateUserSeatsInRoom(roomId, tIdStr);
 
@@ -17783,6 +18088,7 @@ async function startServer() {
 
     if (shouldBan) {
       clearPendingDisconnectTimer(String(roomId), tIdStr);
+      clearUserRoomSession(tIdStr, roomId);
       removeHttpRoomPresence(String(roomId), tIdStr);
       vacateUserSeatsInRoom(roomId, tIdStr);
       const banSockets = getRoomPeerSockets(roomId);
@@ -19352,6 +19658,16 @@ async function startServer() {
     app.use('/vip-royal', express.static(publicVipRoyalDir, { maxAge: '30d', etag: true }));
   } else if (fs.existsSync(distVipRoyalDir)) {
     app.use('/vip-royal', express.static(distVipRoyalDir, { maxAge: '30d', etag: true }));
+  }
+  const cachedMediaDirs = ['svga', 'gifts', 'entrances', 'store', 'medals', 'emojis', 'vip'];
+  for (const dirName of cachedMediaDirs) {
+    const publicMediaDir = path.join(process.cwd(), 'public', dirName);
+    const distMediaDir = path.join(distPath, dirName);
+    if (fs.existsSync(publicMediaDir)) {
+      app.use(`/${dirName}`, express.static(publicMediaDir, { maxAge: '30d', etag: true }));
+    } else if (fs.existsSync(distMediaDir)) {
+      app.use(`/${dirName}`, express.static(distMediaDir, { maxAge: '30d', etag: true }));
+    }
   }
   app.get('/assets/aistudio/image_d579b94b.png', (_req, res) => {
     const webpDist = path.join(distPath, 'assets', 'aistudio', 'image_d579b94b.webp');

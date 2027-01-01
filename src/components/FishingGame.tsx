@@ -528,6 +528,7 @@ function FishingGameInner({
       isMountedRef.current = false;
       isClosedRef.current = true;
       setFishingAudioActive(false);
+      stopFishingAudio();
     };
   }, []);
 

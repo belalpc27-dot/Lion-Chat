@@ -5,6 +5,7 @@ import { GiftItem } from './GiftSheet.tsx';
 import { preloadLuckyVisualAssets } from './GiftSvgArt.tsx';
 import { CoinEmblem3D } from './CoinEmblem3D.tsx';
 import { ensureSvgaZipGlobals } from '../utils/svgaZipPolyfill.ts';
+import { loadSharedSvgaEntity, releaseSvgaPlayerHost } from '../utils/svgaEntityCache.ts';
 import { useAppI18n } from '../utils/i18n.tsx';
 
 ensureSvgaZipGlobals();
@@ -89,29 +90,19 @@ function prewarmStaticBitmaps(videoItem: any): Promise<Map<string, ImageBitmap>>
 function loadGyroSphereSvga(svgaLib: any): Promise<any> {
   if (cachedGyroVideoItem) return Promise.resolve(cachedGyroVideoItem);
   if (gyroSvgaInFlight) return gyroSvgaInFlight;
-  gyroSvgaInFlight = new Promise<any>((resolve, reject) => {
-    try {
-      ensureSvgaZipGlobals();
-      const parser = new svgaLib.Parser();
-      parser.load(
-        LUCKY_GYRO_SVGA_URL,
-        (videoItem: any) => {
-          // Upgrade choppy 20 FPS native cadence to snappy 30 FPS while preserving full 1150x1180 resolution
-          if (videoItem && Number(videoItem.FPS) < 30) {
-            videoItem.FPS = 30;
-          }
-          cachedGyroVideoItem = videoItem;
-          prewarmStaticBitmaps(videoItem).catch(() => {});
-          resolve(videoItem);
-        },
-        (err: any) => reject(err || new Error('Failed to load lucky_gyro_sphere.svga'))
-      );
-    } catch (err) {
-      reject(err);
-    }
-  }).finally(() => {
-    gyroSvgaInFlight = null;
-  });
+  gyroSvgaInFlight = loadSharedSvgaEntity(LUCKY_GYRO_SVGA_URL, svgaLib)
+    .then((videoItem: any) => {
+      // Upgrade choppy 20 FPS native cadence to snappy 30 FPS while preserving full 1150x1180 resolution
+      if (videoItem && Number(videoItem.FPS) < 30) {
+        videoItem.FPS = 30;
+      }
+      cachedGyroVideoItem = videoItem;
+      prewarmStaticBitmaps(videoItem).catch(() => {});
+      return videoItem;
+    })
+    .finally(() => {
+      gyroSvgaInFlight = null;
+    });
   return gyroSvgaInFlight;
 }
 
@@ -669,11 +660,7 @@ const LuckyComboOverlayInner: React.FC<LuckyComboOverlayProps> = ({
       if (gyroPlayerRef.current === player) {
         gyroPlayerRef.current = null;
       }
-      try {
-        player.stopAnimation(true);
-        player.clear();
-      } catch {}
-      if (host) host.innerHTML = '';
+      releaseSvgaPlayerHost(player, host);
     };
   }, []);
 

@@ -1,17 +1,44 @@
-import { getAdaptiveCanvasDpr, getAdaptiveMaxDim, getDevicePerfTier } from './deviceTier.ts';
+import { getDevicePerfTier } from './deviceTier.ts';
 
 /**
- * Ensures svgaplayerweb renders vector shapes and textures at full devicePixelRatio crispness
- * across Android WebViews while scaling canvas backing resolution smoothly for mid/low devices.
+ * Ensures svgaplayerweb renders vector shapes and textures at crisp native devicePixelRatio
+ * across Android WebViews without aggressive downscaling blur or CSS matrix mipmap artifacts.
  */
+function getSharpSvgaDprCap(requestedMaxDpr: number): number {
+  if (typeof window === 'undefined') return 1;
+  const rawDpr = window.devicePixelRatio || 1;
+  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }) : undefined;
+  const mem = typeof nav?.deviceMemory === 'number' && nav.deviceMemory > 0 ? nav.deviceMemory : 0;
+  // Only cap DPR tightly on genuinely tiny <=2GB devices; keep full crispness on normal Android phones.
+  if (mem > 0 && mem <= 2) {
+    return Math.min(rawDpr, 1.5);
+  }
+  return Math.min(rawDpr, requestedMaxDpr);
+}
+
+function getSharpMaxCanvasDim(requestedMax: number): number {
+  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }) : undefined;
+  const mem = typeof nav?.deviceMemory === 'number' && nav.deviceMemory > 0 ? nav.deviceMemory : 0;
+  if (mem > 0 && mem <= 2) {
+    return Math.min(requestedMax, 1080);
+  }
+  return requestedMax;
+}
+
 export function configureSharpSvgaResize(
   player: any,
   host: HTMLElement | null,
-  options?: { maxDpr?: number; maxCanvasDim?: number }
+  options?: { maxDpr?: number; maxCanvasDim?: number; preserveNativeQuality?: boolean }
 ): void {
   if (!player) return;
-  const maxDpr = getAdaptiveCanvasDpr(options?.maxDpr ?? 2.2);
-  const maxCanvasDim = getAdaptiveMaxDim(options?.maxCanvasDim ?? 1360, 960, 720);
+  const requestedDpr = options?.maxDpr ?? 2.5;
+  const requestedDim = options?.maxCanvasDim ?? 1920;
+  const maxDpr = options?.preserveNativeQuality
+    ? Math.min(typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1, requestedDpr)
+    : getSharpSvgaDprCap(requestedDpr);
+  const maxCanvasDim = options?.preserveNativeQuality
+    ? requestedDim
+    : getSharpMaxCanvasDim(requestedDim);
 
   player._resize = function () {
     const canvas = this._drawingCanvas as HTMLCanvasElement | undefined;
@@ -45,115 +72,67 @@ export function configureSharpSvgaResize(
     const effectiveScaleX = targetW / cssW;
     const effectiveScaleY = targetH / cssH;
 
-    // When container backing buffer matches or exceeds native SVGA pixels (or exceeds 1x CSS),
-    // draw directly into the HiDPI canvas using _globalTransform for razor-sharp vectors.
-    if (targetW >= rw || (cssW >= rw && cssH >= rh)) {
-      if (canvas.width !== targetW || canvas.height !== targetH) {
-        canvas.width = targetW;
-        canvas.height = targetH;
-      }
-      canvas.style.position = 'absolute';
-      canvas.style.left = '0px';
-      canvas.style.top = '0px';
-      canvas.style.right = 'auto';
-      canvas.style.bottom = 'auto';
-      canvas.style.margin = '0';
-      canvas.style.width = `${cssW}px`;
-      canvas.style.height = `${cssH}px`;
-      canvas.style.maxWidth = 'none';
-      canvas.style.maxHeight = 'none';
-      canvas.style.display = 'block';
-      canvas.style.webkitTransform = '';
-      canvas.style.transform = '';
-      canvas.style.transformOrigin = '50% 50%';
-
-      let scaleX = 1;
-      let scaleY = 1;
-      let tx = 0;
-      let ty = 0;
-
-      if (mode === 'Fill') {
-        scaleX = cssW / rw;
-        scaleY = cssH / rh;
-      } else {
-        const videoRatio = rw / rh;
-        const viewRatio = cssW / cssH;
-        const useWidth =
-          (videoRatio >= viewRatio && mode === 'AspectFit') ||
-          (videoRatio <= viewRatio && mode === 'AspectFill');
-        if (useWidth) {
-          scaleX = scaleY = cssW / rw;
-          ty = (cssH - rh * scaleY) / 2;
-        } else {
-          scaleX = scaleY = cssH / rh;
-          tx = (cssW - rw * scaleX) / 2;
-        }
-      }
-
-      this._globalTransform = {
-        a: scaleX * effectiveScaleX,
-        b: 0,
-        c: 0,
-        d: scaleY * effectiveScaleY,
-        tx: tx * effectiveScaleX,
-        ty: ty * effectiveScaleY,
-      };
-    } else {
-      // Native SVGA canvas exceeds target backing pixels: preserve full native SVGA canvas and CSS-fit cleanly
-      if (canvas.width !== rw || canvas.height !== rh) {
-        canvas.width = rw;
-        canvas.height = rh;
-      }
-      canvas.style.position = 'absolute';
-      canvas.style.left = '0px';
-      canvas.style.top = '0px';
-      canvas.style.right = 'auto';
-      canvas.style.bottom = 'auto';
-      canvas.style.margin = '0';
-      canvas.style.width = `${rw}px`;
-      canvas.style.height = `${rh}px`;
-      canvas.style.maxWidth = 'none';
-      canvas.style.maxHeight = 'none';
-      canvas.style.display = 'block';
-      canvas.style.transformOrigin = '50% 50%';
-
-      if (mode === 'Fill') {
-        const sx = cssW / rw;
-        const sy = cssH / rh;
-        const ox = (rw * sx - rw) / 2;
-        const oy = (rh * sy - rh) / 2;
-        const m = `matrix(${sx}, 0, 0, ${sy}, ${ox}, ${oy})`;
-        canvas.style.webkitTransform = m;
-        canvas.style.transform = m;
-      } else {
-        const videoRatio = rw / rh;
-        const viewRatio = cssW / cssH;
-        const useWidth =
-          (videoRatio >= viewRatio && mode === 'AspectFit') ||
-          (videoRatio <= viewRatio && mode === 'AspectFill');
-        if (useWidth) {
-          const s = cssW / rw;
-          const ox = (rw * s - rw) / 2;
-          const oy = (rh * s - rh) / 2 + (cssH - rh * s) / 2;
-          const m = `matrix(${s}, 0, 0, ${s}, ${ox}, ${oy})`;
-          canvas.style.webkitTransform = m;
-          canvas.style.transform = m;
-        } else {
-          const s = cssH / rh;
-          const ox = (rw * s - rw) / 2 + (cssW - rw * s) / 2;
-          const oy = (rh * s - rh) / 2;
-          const m = `matrix(${s}, 0, 0, ${s}, ${ox}, ${oy})`;
-          canvas.style.webkitTransform = m;
-          canvas.style.transform = m;
-        }
-      }
-      this._globalTransform = undefined;
+    // Always render directly into the HiDPI backing buffer via _globalTransform
+    // so both vector paths and embedded textures stay razor-sharp without blurry CSS matrix() downscaling.
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
+    canvas.style.position = 'absolute';
+    canvas.style.left = '0px';
+    canvas.style.top = '0px';
+    canvas.style.right = 'auto';
+    canvas.style.bottom = 'auto';
+    canvas.style.margin = '0';
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
+    canvas.style.maxWidth = 'none';
+    canvas.style.maxHeight = 'none';
+    canvas.style.display = 'block';
+    canvas.style.webkitTransform = '';
+    canvas.style.transform = '';
+    canvas.style.transformOrigin = '50% 50%';
+
+    let scaleX = 1;
+    let scaleY = 1;
+    let tx = 0;
+    let ty = 0;
+
+    if (mode === 'Fill') {
+      scaleX = cssW / rw;
+      scaleY = cssH / rh;
+    } else {
+      const videoRatio = rw / rh;
+      const viewRatio = cssW / cssH;
+      const useWidth =
+        (videoRatio >= viewRatio && mode === 'AspectFit') ||
+        (videoRatio <= viewRatio && mode === 'AspectFill');
+      if (useWidth) {
+        scaleX = scaleY = cssW / rw;
+        ty = (cssH - rh * scaleY) / 2;
+      } else {
+        scaleX = scaleY = cssH / rh;
+        tx = (cssW - rw * scaleX) / 2;
+      }
+    }
+
+    this._globalTransform = {
+      a: scaleX * effectiveScaleX,
+      b: 0,
+      c: 0,
+      d: scaleY * effectiveScaleY,
+      tx: tx * effectiveScaleX,
+      ty: ty * effectiveScaleY,
+    };
 
     const ctx2d = canvas.getContext('2d');
     if (ctx2d) {
       ctx2d.imageSmoothingEnabled = true;
-      ctx2d.imageSmoothingQuality = getDevicePerfTier() === 'low' ? 'medium' : 'high';
+      ctx2d.imageSmoothingQuality = options?.preserveNativeQuality
+        ? 'high'
+        : getDevicePerfTier() === 'low'
+          ? 'medium'
+          : 'high';
     }
   };
 }

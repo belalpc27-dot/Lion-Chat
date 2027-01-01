@@ -10,6 +10,11 @@ import { ensureSvgaZipGlobals } from '../utils/svgaZipPolyfill.ts';
 import { EntranceVideoCanvas, DEFAULT_VIDEO_EFFECT } from './EntranceVideoCanvas.tsx';
 import { AlphaVideoCanvas } from './AlphaVideoCanvas.tsx';
 import { configureSharpSvgaResize } from '../utils/svgaHighDpi.ts';
+import {
+  getCachedSvgaEntity,
+  loadSharedSvgaEntity,
+  releaseSvgaPlayerHost,
+} from '../utils/svgaEntityCache.ts';
 import { FullScreenEdgeVeil, SOFT_STAGE_EDGE_MASK, useIsPortraitViewport } from './FullScreenEdgeVeil.tsx';
 import { useAppI18n } from '../utils/i18n.tsx';
 
@@ -34,9 +39,7 @@ interface RoomEntranceOverlayProps {
   onPlaybackFinished?: () => void;
 }
 
-const MAX_ENTRANCE_SVGA_CACHE = 10;
 const MAX_ENTRANCE_SPRITE_CACHE = 24;
-const entranceSvgaCache = new Map<string, any>();
 const spriteImageCache = new Map<string, Promise<HTMLImageElement>>();
 
 function setBoundedCache<T>(map: Map<string, T>, key: string, value: T, limit: number): void {
@@ -1806,8 +1809,9 @@ export const RoomEntranceOverlay: React.FC<RoomEntranceOverlayProps> = ({
       player.clearsAfterStop = opts?.clearsAfterStop ?? true;
       player.setContentMode('AspectFit');
       configureSharpSvgaResize(player, host, {
-        maxDpr: 2.2,
-        maxCanvasDim: 1360,
+        maxDpr: 2.5,
+        maxCanvasDim: 1920,
+        preserveNativeQuality: true,
       });
       const syncSharpResize = () => {
         try {
@@ -1904,31 +1908,22 @@ export const RoomEntranceOverlay: React.FC<RoomEntranceOverlayProps> = ({
         } catch (_) {}
       };
 
-      const cached = entranceSvgaCache.get(svgaUrl);
+      const cached = getCachedSvgaEntity(svgaUrl);
       if (cached) {
-        setBoundedCache(entranceSvgaCache, svgaUrl, cached, MAX_ENTRANCE_SVGA_CACHE);
         startItem(cached);
       } else {
-        const parser = new svgaLib.Parser();
-        parser.load(
-          svgaUrl,
-          (videoItem: any) => {
-            setBoundedCache(entranceSvgaCache, svgaUrl, videoItem, MAX_ENTRANCE_SVGA_CACHE);
-            startItem(videoItem);
-          },
-          () => {}
-        );
+        loadSharedSvgaEntity(svgaUrl, svgaLib)
+          .then((videoItem: any) => {
+            if (!cancelled) startItem(videoItem);
+          })
+          .catch(() => {});
       }
 
       cleanups.push(() => {
         cancelled = true;
         ro?.disconnect();
         window.removeEventListener('resize', handleResize);
-        try {
-          player.stopAnimation(true);
-          player.clear();
-        } catch (_) {}
-        if (host) host.innerHTML = '';
+        releaseSvgaPlayerHost(player, host);
       });
     };
 

@@ -368,7 +368,23 @@ function kitTopBar(mobile, title, tag) {
     if (i === 0) { const g = document.createElement("div"); Object.assign(g.style, { width: "100%", height: "100%",
       background: "url(assets/glyph_sound.png) center/" + Math.round(size * 68 / 56) + "px no-repeat" }); b.appendChild(g); b.style.padding = "0"; }
     else b.textContent = t;
-    onTap(b, () => (i === 1 ? window.parent !== window ? window.parent.postMessage({ rsg: 'how' }, '*') : toast("Not active in the demo") : toast("Not active in the demo")));
+    onTap(b, () => {
+      if (i === 0) {
+        const s = window.RSGSFX || (window.parent !== window && window.parent.RSGSFX);
+        if (s && s.setMuted) {
+          const nowMuted = s.isMuted ? s.isMuted() : false;
+          s.setMuted(!nowMuted);
+          toast(!nowMuted ? "تم كتم الصوت" : "تم تشغيل الصوت");
+          b.style.opacity = !nowMuted ? "0.45" : "1";
+        }
+      } else {
+        if (window.parent !== window) {
+          window.parent.postMessage({ rsg: 'how' }, '*');
+        } else {
+          toast("اختر صورة أو كتابة واقلب العملة لزيادة الأرباح!");
+        }
+      }
+    });
   });
   return amount;
 }

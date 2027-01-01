@@ -74,8 +74,8 @@ export function createFruitBgmController(options: {
   idleVolume?: number;
   duckedVolume?: number;
 }): FruitBgmController {
-  const idleVolume = options.idleVolume ?? 0.36;
-  const duckedVolume = options.duckedVolume ?? 0.18;
+  const idleVolume = Math.min(0.30, options.idleVolume ?? 0.26);
+  const duckedVolume = Math.min(0.18, options.duckedVolume ?? 0.12);
 
   let enabled = true;
   let ducked = false;

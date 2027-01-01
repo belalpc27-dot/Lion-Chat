@@ -7,6 +7,7 @@ import { ensureSvgaZipGlobals } from '../utils/svgaZipPolyfill.ts';
 import { playGiftSceneSound } from '../utils/giftSounds.ts';
 import { AlphaVideoCanvas, ALPHA_VIDEO_GIFT_SCENE_URLS } from './AlphaVideoCanvas.tsx';
 import { configureSharpSvgaResize } from '../utils/svgaHighDpi.ts';
+import { loadSharedSvgaEntity, releaseSvgaPlayerHost } from '../utils/svgaEntityCache.ts';
 import { FullScreenEdgeVeil, SOFT_STAGE_EDGE_MASK, useIsPortraitViewport } from './FullScreenEdgeVeil.tsx';
 
 ensureSvgaZipGlobals();
@@ -69,10 +70,6 @@ const SVGA_SCENE_URLS: Partial<Record<ShowcaseSceneType, string>> = {
 
 const ALPHA_VIDEO_SCENE_URLS: Partial<Record<ShowcaseSceneType, string>> = ALPHA_VIDEO_GIFT_SCENE_URLS;
 
-// Cache parsed SVGA animations so repeat throws start instantaneously (bounded LRU)
-const MAX_GIFT_SVGA_CACHE = 12;
-const svgaEntityCache = new Map<string, any>();
-const svgaGiftInFlight = new Map<string, Promise<any>>();
 const normalizedSvgaItems = new WeakSet<object>();
 
 // Exact uncropped canvas bounds for SVGA gifts whose sprites extend beyond their authored viewBox
@@ -117,41 +114,6 @@ function ensureSvgaViewBoxFit(videoItem: any, scene: ShowcaseSceneType): void {
       }
     }
   }
-}
-
-function loadCachedGiftSvga(svgaUrl: string, svgaLib: any): Promise<any> {
-  const existing = svgaEntityCache.get(svgaUrl);
-  if (existing) {
-    svgaEntityCache.delete(svgaUrl);
-    svgaEntityCache.set(svgaUrl, existing);
-    return Promise.resolve(existing);
-  }
-
-  const pending = svgaGiftInFlight.get(svgaUrl);
-  if (pending) return pending;
-
-  const promise = new Promise<any>((resolve, reject) => {
-    ensureSvgaZipGlobals();
-    const parser = new svgaLib.Parser();
-    parser.load(
-      svgaUrl,
-      (videoItem: any) => {
-        if (svgaEntityCache.has(svgaUrl)) {
-          svgaEntityCache.delete(svgaUrl);
-        } else if (svgaEntityCache.size >= MAX_GIFT_SVGA_CACHE) {
-          const oldest = svgaEntityCache.keys().next().value;
-          if (oldest !== undefined) svgaEntityCache.delete(oldest);
-        }
-        svgaEntityCache.set(svgaUrl, videoItem);
-        resolve(videoItem);
-      },
-      (err: any) => reject(err || new Error(`Failed SVGA gift ${svgaUrl}`))
-    );
-  });
-
-  svgaGiftInFlight.set(svgaUrl, promise);
-  promise.finally(() => svgaGiftInFlight.delete(svgaUrl));
-  return promise;
 }
 
 // Cache black-backdrop-stripped solid sprites so Ships/Jets/Castles/Lions sit opaquely over ocean/sky waves
@@ -342,8 +304,9 @@ export const GiftFullScreenShowcase: React.FC<GiftFullScreenShowcaseProps> = ({
     player.clearsAfterStop = true;
     player.setContentMode('AspectFit');
     configureSharpSvgaResize(player, host, {
-      maxDpr: 2.2,
-      maxCanvasDim: 1360,
+      maxDpr: 2.5,
+      maxCanvasDim: 1920,
+      preserveNativeQuality: true,
     });
     const syncSharpResize = () => {
       try {
@@ -390,7 +353,7 @@ export const GiftFullScreenShowcase: React.FC<GiftFullScreenShowcaseProps> = ({
       } catch (_) {}
     };
 
-    loadCachedGiftSvga(svgaUrl, svgaLib)
+    loadSharedSvgaEntity(svgaUrl, svgaLib)
       .then((videoItem) => startItem(videoItem))
       .catch(() => {});
 
@@ -402,11 +365,7 @@ export const GiftFullScreenShowcase: React.FC<GiftFullScreenShowcaseProps> = ({
         stopSound?.();
         stopSound = null;
       } catch (_) {}
-      try {
-        player.stopAnimation(true);
-        player.clear();
-      } catch (_) {}
-      if (host) host.innerHTML = '';
+      releaseSvgaPlayerHost(player, host);
     };
   }, [showcase?.id, svgaUrl]);
 

@@ -1,8 +1,24 @@
-// Crash demo engine (artist's PSDs crash_desktop_1920x1080.psd + crash_mobile_v2_1080x1920.psd, built by
-// build_demo.py). Pages: index.html (desktop, MODE "desktop") and mobile.html (MODE "mobile").
-// Synced with server-authoritative Global Crash clock (/api/games/rsg-crash/* + WS rsg-crash-event).
+// Crash HTML5 Canvas renderer & input layer (1080x1920 mobile / 1920x1080 desktop).
+// Synced with Headless CrashGameEngine (via rsg_crash_engine_state / rsg_crash_cmd)
+// and includes RSG_BRIDGE fallback for standalone opens.
 "use strict";
-const __sfx = (fn, ...a) => { try { const s = window.RSGSFX || (window.parent !== window && window.parent.RSGSFX); if (s && s[fn]) s[fn](...a); } catch (e) {} };
+let sfxMuted = false;
+try { sfxMuted = localStorage.getItem("rsg_crash_muted") === "1"; } catch (e) {}
+const __sfx = (fn, ...a) => {
+  try {
+    if (sfxMuted && (fn === "play" || (fn === "loop" && a[1]))) return;
+    const s = window.RSGSFX || (window.parent !== window && window.parent.RSGSFX);
+    if (s && s[fn]) s[fn](...a);
+  } catch (e) {}
+};
+const __postParent = (payload) => {
+  try {
+    if (window.parent && window.parent !== window) {
+      const origin = window.location && window.location.origin && window.location.origin !== "null" ? window.location.origin : "*";
+      window.parent.postMessage(payload, origin);
+    }
+  } catch (e) {}
+};
 const __SFX_MILES = [2, 5, 10, 20, 50, 100];
 let __sfxCd = -1, __sfxMile = 0, __sfxRate = 0;
 const MODE = window.MODE || "desktop", MOB = MODE === "mobile";
@@ -251,10 +267,36 @@ const GX = 110, GA = 700;
 function drawGraph(col) {
   if (!graph || graph.pts.length < 2) return;
   f.save();
+  f.lineCap = "round";
+  f.lineJoin = "round";
   f.beginPath();
   graph.pts.forEach((q, i) => (i ? f.lineTo(q.x - camX, q.y + camUpG) : f.moveTo(q.x - camX, q.y + camUpG)));
-  f.strokeStyle = `rgb(${col})`; f.lineWidth = 5; f.lineCap = "round"; f.lineJoin = "round";
-  f.shadowColor = `rgb(${col})`; f.shadowBlur = 16; f.stroke();
+  // 3 layered strokes (18 / 9 / 5) without slow shadowBlur
+  const strokeLayers = [
+    [18, `rgba(${col},0.14)`],
+    [9, `rgba(${col},0.35)`],
+    [5, `rgb(${col})`],
+  ];
+  for (const [lw, style] of strokeLayers) {
+    f.lineWidth = lw;
+    f.strokeStyle = style;
+    f.stroke();
+  }
+  // Glowing tip point at the curve end (especially prominent on crash)
+  const tip = graph.pts[graph.pts.length - 1];
+  if (tip) {
+    const tx = tip.x - camX;
+    const ty = tip.y + camUpG;
+    const tipR = phase === "crash" ? 18 : 13;
+    const gr = f.createRadialGradient(tx, ty, 0, tx, ty, tipR);
+    gr.addColorStop(0, "rgba(255,255,255,0.95)");
+    gr.addColorStop(0.35, `rgba(${col},0.85)`);
+    gr.addColorStop(1, `rgba(${col},0)`);
+    f.fillStyle = gr;
+    f.beginPath();
+    f.arc(tx, ty, tipR, 0, Math.PI * 2);
+    f.fill();
+  }
   f.restore();
 }
 
@@ -264,16 +306,22 @@ const REWIND = 1.5;
 let AFTER = 3.2;
 let GROWTH = 0.07, MAX_MULT = 40;
 const NCHIP = Object.keys(L).filter((k) => /^chip\d+$/.test(k)).length;
-let phase = "wait", pt = 0, mult = 1, history = [];
+let phase = "wait", pt = 0, mult = 1, history = [], fullHistory = [];
 const BET_STEPS = (window.RSG_BRIDGE && window.RSG_BRIDGE.betSteps) || [100, 500, 1000, 2000, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2000000, 5000000, 10000000];
 const MIN_BET = BET_STEPS[0], MAX_BET = BET_STEPS[BET_STEPS.length - 1];
+const AC_STEPS = [1.2, 1.5, 2, 2.5, 3, 5, 10, 20];
 let balance = 0, balanceLoaded = false, defaultBetAdjusted = false, popup = null, toastState = null, shake = 0, time = 0, rewind = null;
 const panels = [1, 2].map((n) => ({
   n, bet: 1000, state: "idle", stake: 0, betId: null, betRoundId: 0, busy: false, auto: false, acOn: false, acAt: 2
 }));
-const AC_STEPS = [1.5, 2, 3, 5, 10];
 const fmt = (v) => (window.RSG_BRIDGE ? window.RSG_BRIDGE.fmtCoins(v) : Math.floor(Number(v) || 0).toLocaleString("en-US"));
-const fmtShort = (v) => (window.RSG_BRIDGE && window.RSG_BRIDGE.fmtCoinsShort ? window.RSG_BRIDGE.fmtCoinsShort(v) : fmt(v));
+const fmtShort = (v) => {
+  if (window.RSG_BRIDGE && window.RSG_BRIDGE.fmtCoinsShort) return window.RSG_BRIDGE.fmtCoinsShort(v);
+  const n = Math.floor(Number(v) || 0);
+  if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + "M";
+  if (n >= 1000) return (n / 1000).toFixed(n % 1000 === 0 ? 0 : 1) + "K";
+  return String(n);
+};
 const __bridge = () => window.RSG_BRIDGE || null;
 const showToast = (msg) => { toastState = { msg: String(msg || ""), t: 0 }; };
 const syncDefaultBets = () => {
@@ -285,14 +333,24 @@ const syncDefaultBets = () => {
   }
 };
 
+// Controller vs standalone mode state
+let controllerMode = false;
+let engineUserId = 0;
+let reconnecting = false;
+let historyModalOpen = false;
+let lastSfxSeqSeen = 0, lastPopupIdSeen = 0, lastToastIdSeen = 0;
+
 // Synchronized global server state tracking
-let globalRoundId = 0, serverPhase = "wait", serverPhaseStartedAt = 0, serverPhaseEndsAt = 0;
-let serverRoundStartedAt = 0, serverClockOffsetMs = 0, lastServerStateAt = 0, stateSyncInFlight = false;
+let globalRoundId = 0, lastStateSeq = 0, serverPhase = "wait", serverPhaseStartedAt = 0, serverPhaseEndsAt = 0;
+let serverRoundStartedAt = 0, serverClockOffsetMs = 0, lastServerStateAt = 0, stateSyncInFlight = false, pendingAuthSync = false;
 let liveBets = [], totalBetsCount = 0;
-let myRoundBet = null; // Single non-cancelled bet for globalRoundId (queued | active | cashed | crashed)
-let serverAutoBetFiredRound = 0;
-let actionInFlight = false;
+const isLockedBetStatus = (s) => s === "locked" || s === "queued";
+let myRoundBet = null;
+let serverAutoBetFiredRound = 0, lastAutoFallbackAt = 0;
+let actionInFlight = false, actionStartedAt = 0;
+const pendingBetKeys = new Map();
 const myWonRounds = new Set(), serverPoppedBetIds = new Set();
+
 const serverNow = () => Date.now() - serverClockOffsetMs;
 const getWaitRemainingSec = () => {
   if (phase !== "wait") return 0;
@@ -304,7 +362,6 @@ const hasBetThisRound = () => Boolean(
   panels.some((p) => p.state !== "idle" && p.betRoundId === globalRoundId)
 );
 const isBettingOpen = () => phase === "wait" && globalRoundId > 0 && getWaitRemainingSec() > 0.05;
-const canCancelPanel = (p) => p.state === "queued" && isBettingOpen() && p.betRoundId === globalRoundId && !p.busy && !actionInFlight;
 const canEditPanelControls = (p) => p.state === "idle" && !p.busy && !actionInFlight && !hasBetThisRound();
 
 function resetRocket() {
@@ -321,7 +378,6 @@ function syncWorldFromFlyElapsed(elapsedSec) {
   ship.y = C0.y - Math.min(H, rise);
   camUpG = Math.max(0, H - rise);
   camUp = camUpG * 0.4;
-  // Integrate approximate camera horizontal run from t = 0..el
   let simCamX = 0;
   const steps = Math.max(8, Math.min(48, Math.ceil(el * 12)));
   const stepDt = el / steps;
@@ -371,10 +427,10 @@ function enterCrashPhase(forcedMult) {
   phase = "crash"; pt = 0; shake = 0.35;
   __sfx("loop", "C3", false);
   __sfx("play", "C7");
-  const hadActive = panels.some((p) => p.state === "active" || (p.state === "queued" && p.betRoundId === globalRoundId));
+  const hadActive = panels.some((p) => p.state === "active" || (isLockedBetStatus(p.state) && p.betRoundId === globalRoundId));
   if (hadActive) __sfx("play", "U3");
   for (const p of panels) {
-    if (p.state === "active" || (p.state === "queued" && p.betRoundId === globalRoundId)) {
+    if (p.state === "active" || (isLockedBetStatus(p.state) && p.betRoundId === globalRoundId)) {
       if (myRoundBet && myRoundBet.betId === p.betId && myRoundBet.status !== "cashed") {
         myRoundBet = Object.assign({}, myRoundBet, { status: "crashed", winAmount: 0 });
       }
@@ -383,9 +439,173 @@ function enterCrashPhase(forcedMult) {
   }
 }
 
-function applyServerState(st) {
-  if (!st || typeof st.roundId !== "number") return;
+function applyEngineSnapshot(snap) {
+  if (!snap || typeof snap.roundId !== "number") return;
+  controllerMode = true;
   lastServerStateAt = Date.now();
+  reconnecting = Boolean(snap.reconnecting);
+
+  if (typeof snap.userId === "number" && snap.userId > 0) {
+    engineUserId = Math.floor(snap.userId);
+  }
+  if (typeof snap.serverClockOffsetMs === "number" && isFinite(snap.serverClockOffsetMs)) {
+    serverClockOffsetMs = snap.serverClockOffsetMs;
+  } else if (typeof snap.serverTime === "number" && isFinite(snap.serverTime)) {
+    serverClockOffsetMs = Date.now() - snap.serverTime;
+  }
+  if (typeof snap.waitMs === "number" && snap.waitMs > 0) {
+    WAIT_SEC = snap.waitMs / 1000;
+    TOTAL_PREP_SEC = WAIT_SEC + LAUNCH_SEC;
+  }
+  if (typeof snap.launchMs === "number" && snap.launchMs > 0) {
+    LAUNCH_SEC = snap.launchMs / 1000;
+    TOTAL_PREP_SEC = WAIT_SEC + LAUNCH_SEC;
+  }
+  if (typeof snap.afterMs === "number" && snap.afterMs > 0) AFTER = snap.afterMs / 1000;
+  if (typeof snap.growth === "number" && snap.growth > 0) GROWTH = snap.growth;
+  if (typeof snap.maxMult === "number" && snap.maxMult > 1) MAX_MULT = snap.maxMult;
+  if (typeof snap.balance === "number" && isFinite(snap.balance)) {
+    balance = snap.balance;
+    balanceLoaded = Boolean(snap.balanceLoaded ?? true);
+  }
+
+  const prevRoundId = globalRoundId;
+  const prevPhase = phase;
+  globalRoundId = snap.roundId;
+  lastStateSeq = Number(snap.stateSeq) || lastStateSeq;
+  serverPhase = snap.phase || "wait";
+  serverPhaseStartedAt = Number(snap.phaseStartedAt) || serverNow();
+  serverPhaseEndsAt = Number(snap.phaseEndsAt) || (serverPhaseStartedAt + WAIT_SEC * 1000);
+  if (typeof snap.flightStartedAt === "number" && snap.flightStartedAt > 0) {
+    serverRoundStartedAt = snap.flightStartedAt;
+  } else if (serverPhase === "wait") {
+    serverRoundStartedAt = 0;
+  }
+
+  myRoundBet = snap.myRoundBet ? Object.assign({}, snap.myRoundBet) : null;
+  if (Array.isArray(snap.panels) && snap.panels.length >= 2) {
+    for (let i = 0; i < 2; i++) {
+      const sp = snap.panels[i];
+      if (!sp) continue;
+      Object.assign(panels[i], {
+        n: sp.n === 2 ? 2 : 1,
+        bet: Number(sp.bet) || panels[i].bet,
+        state: sp.state || "idle",
+        stake: Number(sp.stake) || 0,
+        betId: sp.betId || null,
+        betRoundId: Number(sp.betRoundId) || 0,
+        busy: Boolean(sp.busy),
+        auto: Boolean(sp.auto),
+        acOn: Boolean(sp.acOn),
+        acAt: Number(sp.acAt) || 2,
+      });
+    }
+  }
+
+  liveBets = Array.isArray(snap.liveBets) ? snap.liveBets : [];
+  totalBetsCount = Number(snap.totalBetsCount) || liveBets.length;
+
+  if (Array.isArray(snap.history)) {
+    fullHistory = snap.history.slice(-20).map((item) => {
+      const m = Number(item.crashAt) || 1;
+      const rid = Number(item.roundId) || 0;
+      const won = Boolean(item.wonBet) || myWonRounds.has(rid);
+      if (won && rid > 0) myWonRounds.add(rid);
+      return { roundId: rid, m, win: m >= 2.0, wonBet: won };
+    });
+    history = fullHistory.slice(-NCHIP);
+  }
+
+  // Play UI/wallet SFX clips queued by Headless engine (animation clips C2/C7/U3 fire at exact canvas transitions)
+  if (Array.isArray(snap.sfxQueue)) {
+    for (const item of snap.sfxQueue) {
+      if (!item || typeof item.id !== "number" || item.id <= lastSfxSeqSeen) continue;
+      lastSfxSeqSeen = item.id;
+      if (item.clip === "C2" || item.clip === "C7" || item.clip === "U3") continue;
+      __sfx("play", item.clip);
+    }
+  }
+
+  if (snap.popup && snap.popup.id !== lastPopupIdSeen) {
+    lastPopupIdSeen = snap.popup.id;
+    if (snap.roundId && myRoundBet && myRoundBet.status === "cashed") {
+      myWonRounds.add(myRoundBet.roundId || snap.roundId);
+    }
+    popup = { t: 0, m: Number(snap.popup.mult) || mult || 1, profit: Math.max(0, Number(snap.popup.profit) || 0) };
+  }
+  if (snap.toast && snap.toast.id !== lastToastIdSeen) {
+    lastToastIdSeen = snap.toast.id;
+    showToast(snap.toast.msg);
+  }
+
+  const nowS = serverNow();
+  if (serverPhase === "wait") {
+    const elSec = Math.max(0, (nowS - serverPhaseStartedAt) / 1000);
+    pt = clamp(elSec, 0, WAIT_SEC);
+    if (prevPhase !== "wait" || prevRoundId !== globalRoundId) {
+      phase = "wait";
+      mult = 1;
+      camX = 0; camUpG = 0; rewind = null;
+      resetRocket();
+      padAlpha = prevRoundId === 0 ? 1 : 0;
+      if (prevRoundId && prevRoundId !== globalRoundId) {
+        for (const bd of [planets, sats]) for (const o of bd.arr) Object.assign(o, bd.make(false));
+      }
+    }
+  } else if (serverPhase === "launch") {
+    const elSec = Math.max(0, (nowS - serverPhaseStartedAt) / 1000);
+    pt = clamp(elSec, 0, LAUNCH_SEC);
+    if (prevPhase !== "launch" || prevRoundId !== globalRoundId) {
+      phase = "launch";
+      mult = 1;
+      camX = 0; camUpG = 0; rewind = null;
+      resetRocket();
+      padAlpha = 1;
+    }
+  } else if (serverPhase === "fly") {
+    const startMs = serverRoundStartedAt || serverPhaseStartedAt || nowS;
+    serverRoundStartedAt = startMs;
+    const elapsedSec = Math.max(0, (nowS - startMs) / 1000);
+    if (prevPhase !== "fly" || prevRoundId !== globalRoundId) {
+      phase = "fly";
+      pt = elapsedSec;
+      __sfxMile = 0; __sfxRate = 0;
+      if (elapsedSec < 0.45 && prevPhase === "launch") {
+        padAnchor = camX; ship.onPad = false; ship.vis = true;
+        graph = { pts: [] };
+        __sfx("play", "C2");
+        __sfx("loop", "C3", true);
+      } else {
+        syncWorldFromFlyElapsed(elapsedSec);
+        __sfx("loop", "C3", true);
+      }
+    } else {
+      pt = elapsedSec;
+    }
+    mult = Math.min(MAX_MULT, Math.exp(GROWTH * elapsedSec));
+  } else if (serverPhase === "crash") {
+    const crashMult = Number(snap.crashAt) || Number(snap.lastCrashMult) || mult || 1;
+    const elSec = Math.max(0, (nowS - serverPhaseStartedAt) / 1000);
+    if (prevPhase !== "crash" || prevRoundId !== globalRoundId) {
+      if (prevPhase !== "fly" && elSec < 1.2) {
+        syncWorldFromFlyElapsed(Math.max(0.05, Math.log(Math.max(1, crashMult)) / GROWTH));
+      }
+      enterCrashPhase(crashMult);
+      pt = clamp(elSec, 0, AFTER);
+      if (elSec >= 0.4) ship.vis = false;
+    } else {
+      mult = crashMult;
+    }
+  }
+}
+
+function applyServerState(st) {
+  if (controllerMode) return;
+  if (!st || typeof st.roundId !== "number") return;
+  if (globalRoundId > 0 && st.roundId < globalRoundId) return;
+  if (st.roundId === globalRoundId && typeof st.stateSeq === "number" && st.stateSeq < lastStateSeq) return;
+  lastServerStateAt = Date.now();
+  reconnecting = false;
   if (typeof st.serverTime === "number" && isFinite(st.serverTime)) {
     serverClockOffsetMs = Date.now() - st.serverTime;
   }
@@ -412,12 +632,16 @@ function applyServerState(st) {
   const prevPhase = phase;
   const roundChanged = prevRoundId !== 0 && prevRoundId !== st.roundId;
   if (roundChanged) {
+    lastStateSeq = 0;
     myRoundBet = null;
     for (const p of panels) {
       if (p.betRoundId && p.betRoundId !== st.roundId && !p.busy) {
         p.state = "idle"; p.stake = 0; p.betId = null; p.betRoundId = 0;
       }
     }
+  }
+  if (typeof st.stateSeq === "number" && st.stateSeq > lastStateSeq) {
+    lastStateSeq = st.stateSeq;
   }
 
   liveBets = Array.isArray(st.bets) ? st.bets : [];
@@ -426,7 +650,6 @@ function applyServerState(st) {
   const b = __bridge();
   const myUid = Number(b && b.getUserId ? b.getUserId() : 0);
 
-  // Detect any newly cashed bets (manual or server auto-cashout) in liveBets
   for (const lb of liveBets) {
     if (!lb) continue;
     const isMine = (myUid > 0 && Number(lb.userId) === myUid) || panels.some((p) => p.betId && p.betId === lb.betId);
@@ -446,7 +669,6 @@ function applyServerState(st) {
       }
       myRoundBet = Object.assign({}, myRoundBet || {}, lb, { status: "cashed" });
       triggerPopupForBet(lb.cashoutMult, lb.winAmount, lb.betAmount, lb.betId, lb.roundId);
-      // Sync wallet right away when server auto-cashout fires
       if (b) {
         b.api("/api/games/rsg-crash/session", "GET").then((d) => {
           if (d && typeof d.balance === "number") { balance = d.balance; balanceLoaded = true; }
@@ -456,12 +678,11 @@ function applyServerState(st) {
     }
   }
 
-  // Authoritative reconciliation of myBets / myRoundBet when present in HTTP responses
   if (Array.isArray(st.myBets)) {
     const serverCurrent = st.myBets.find((mb) => Number(mb.roundId) === st.roundId && mb.status !== "cancelled") || null;
     myRoundBet = serverCurrent ? Object.assign({}, serverCurrent) : null;
     for (const p of panels) {
-      const live = st.myBets.find((mb) => Number(mb.roundId) === st.roundId && Number(mb.panelId) === p.n && (mb.status === "active" || mb.status === "queued"));
+      const live = st.myBets.find((mb) => Number(mb.roundId) === st.roundId && Number(mb.panelId) === p.n && (mb.status === "active" || isLockedBetStatus(mb.status)));
       if (live) {
         p.betId = live.betId;
         p.stake = Number(live.betAmount) || p.stake || p.bet;
@@ -480,11 +701,12 @@ function applyServerState(st) {
   }
 
   if (Array.isArray(st.history)) {
-    history = st.history.slice(-NCHIP).map((item) => {
+    fullHistory = st.history.slice(-20).map((item) => {
       const m = Number(item.crashAt) || 1;
       const rid = Number(item.roundId) || 0;
       return { roundId: rid, m, win: m >= 2.0, wonBet: myWonRounds.has(rid) };
     });
+    history = fullHistory.slice(-NCHIP);
   }
 
   globalRoundId = st.roundId;
@@ -506,7 +728,6 @@ function applyServerState(st) {
       padAlpha = prevRoundId === 0 ? 1 : 0;
       if (prevRoundId && prevRoundId !== globalRoundId) {
         for (const bd of [planets, sats]) for (const o of bd.arr) Object.assign(o, bd.make(false));
-        // Pull authenticated session at start of every new round to guarantee wallet & myBets sync
         if (b && myUid > 0 && !Array.isArray(st.myBets)) {
           fetchGlobalState(true);
         }
@@ -530,9 +751,9 @@ function applyServerState(st) {
       phase = "fly";
       pt = elapsedSec;
       for (const p of panels) {
-        if (p.state === "queued" && p.betRoundId === globalRoundId) p.state = "active";
+        if (isLockedBetStatus(p.state) && p.betRoundId === globalRoundId) p.state = "active";
       }
-      if (myRoundBet && myRoundBet.roundId === globalRoundId && myRoundBet.status === "queued") {
+      if (myRoundBet && myRoundBet.roundId === globalRoundId && isLockedBetStatus(myRoundBet.status)) {
         myRoundBet = Object.assign({}, myRoundBet, { status: "active" });
       }
       __sfxMile = 0; __sfxRate = 0;
@@ -566,33 +787,61 @@ function applyServerState(st) {
 }
 
 function fetchGlobalState(withAuthSession) {
+  if (controllerMode) return;
   const b = __bridge();
-  if (!b || stateSyncInFlight) return;
+  if (!b) return;
+  if (stateSyncInFlight) {
+    if (withAuthSession) pendingAuthSync = true;
+    return;
+  }
   stateSyncInFlight = true;
+  if (withAuthSession) pendingAuthSync = false;
   const req = withAuthSession
     ? b.api("/api/games/rsg-crash/session", "GET")
     : b.api("/api/games/rsg-crash/state", "GET", undefined, { public: true });
   req.then((d) => {
     stateSyncInFlight = false;
-    if (!d) return;
-    if (typeof d.balance === "number") { balance = d.balance; balanceLoaded = true; syncDefaultBets(); }
-    if (d.state) applyServerState(d.state);
-    else if (typeof d.roundId === "number") applyServerState(d);
+    if (d) {
+      if (typeof d.balance === "number") { balance = d.balance; balanceLoaded = true; syncDefaultBets(); }
+      if (d.state) applyServerState(d.state);
+      else if (typeof d.roundId === "number") applyServerState(d);
+    }
+    if (pendingAuthSync) {
+      pendingAuthSync = false;
+      fetchGlobalState(true);
+    }
   }).catch(() => {
     stateSyncInFlight = false;
+    if (pendingAuthSync) {
+      pendingAuthSync = false;
+      fetchGlobalState(true);
+    }
   });
 }
 
 // ------------------------------------------------------------------ panel actions
+function getOrCreateBetIdemKey(p, roundId, amount) {
+  const sig = `${p.n}:${roundId}:${amount}:${p.acOn ? p.acAt : 0}`;
+  let k = pendingBetKeys.get(sig);
+  if (!k) {
+    k = `cb_${roundId}_${p.n}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    pendingBetKeys.set(sig, k);
+  }
+  return { sig, key: k };
+}
+function setActionBusy(p, busy) {
+  p.busy = busy;
+  actionInFlight = busy;
+  actionStartedAt = busy ? Date.now() : 0;
+}
+
 function cashout(p, autoTargetMult) {
   if (p.state !== "active" || phase !== "fly" || p.busy || actionInFlight || !p.betId || !__bridge()) return;
-  p.busy = true;
-  actionInFlight = true;
+  setActionBusy(p, true);
   const stake = p.stake, betId = p.betId, rid = p.betRoundId || globalRoundId;
   const reqMult = typeof autoTargetMult === "number" ? autoTargetMult : undefined;
   __bridge().api("/api/games/rsg-crash/cashout", "POST", { betId, autoTargetMult: reqMult }).then((data) => {
-    p.busy = false;
-    actionInFlight = false;
+    setActionBusy(p, false);
     if (typeof data.balance === "number") { balance = data.balance; balanceLoaded = true; }
     if (data && data.state) applyServerState(data.state);
     if (data && !data.crashed && Number(data.winAmount) > 0) {
@@ -610,8 +859,7 @@ function cashout(p, autoTargetMult) {
       if (phase === "fly") enterCrashPhase(cm);
     }
   }).catch((err) => {
-    p.busy = false;
-    actionInFlight = false;
+    setActionBusy(p, false);
     showToast((err && err.message) || "Cashout failed");
     fetchGlobalState(true);
   });
@@ -633,18 +881,19 @@ function placeBet(p) {
     showToast(balanceLoaded ? "Not enough points" : "Syncing balance...");
     return;
   }
-  p.busy = true;
-  actionInFlight = true;
+  setActionBusy(p, true);
   const amount = Math.floor(p.bet);
-  const body = { betAmount: amount, panelId: p.n };
+  const roundIdAtSend = globalRoundId;
+  const { sig, key } = getOrCreateBetIdemKey(p, roundIdAtSend, amount);
+  const body = { betAmount: amount, panelId: p.n, clientRequestId: key };
   if (p.acOn && p.acAt >= 1.05) body.autoTargetMult = p.acAt;
-  __bridge().api("/api/games/rsg-crash/bet", "POST", body).then((data) => {
-    p.busy = false;
-    actionInFlight = false;
+  __bridge().api("/api/games/rsg-crash/bet", "POST", body, { idempotencyKey: key }).then((data) => {
+    pendingBetKeys.delete(sig);
+    setActionBusy(p, false);
     if (typeof data.balance === "number") { balance = data.balance; balanceLoaded = true; }
     p.betId = data.betId;
     p.stake = Number(data.betAmount) || amount;
-    p.betRoundId = Number(data.roundId) || globalRoundId;
+    p.betRoundId = Number(data.roundId) || roundIdAtSend;
     p.state = "queued";
     myRoundBet = {
       betId: data.betId,
@@ -659,8 +908,10 @@ function placeBet(p) {
     __sfx("play", "C8");
     if (data && data.state) applyServerState(data.state);
   }).catch((err) => {
-    p.busy = false;
-    actionInFlight = false;
+    if (err && err.status && err.status >= 400 && err.status < 500) {
+      pendingBetKeys.delete(sig);
+    }
+    setActionBusy(p, false);
     p.auto = false;
     showToast((err && err.message) || "Bet failed");
     fetchGlobalState(true);
@@ -668,41 +919,29 @@ function placeBet(p) {
 }
 
 function pressMain(p) {
+  if (controllerMode) {
+    __postParent({ type: "rsg_crash_cmd", cmd: "pressMain", panelId: p.n });
+    return;
+  }
   if (p.busy || actionInFlight) return;
   if (p.state === "active") {
     if (phase !== "fly") return;
     return cashout(p);
   }
   __sfx("play", "U4");
-  if (p.state === "queued") {
-    if (!canCancelPanel(p)) {
-      showToast("Bet locked — round starting");
-      return;
-    }
-    if (!p.betId || !__bridge()) return;
-    p.busy = true;
-    actionInFlight = true;
-    __bridge().api("/api/games/rsg-crash/cancel", "POST", { betId: p.betId }).then((data) => {
-      p.busy = false;
-      actionInFlight = false;
-      if (typeof data.balance === "number") { balance = data.balance; balanceLoaded = true; }
-      p.state = "idle"; p.stake = 0; p.betId = null; p.betRoundId = 0; p.auto = false;
-      myRoundBet = null;
-      if (data && data.state) applyServerState(data.state);
-    }).catch((err) => {
-      p.busy = false;
-      actionInFlight = false;
-      showToast((err && err.message) || "Cancel failed");
-      fetchGlobalState(true);
-    });
+  if (isLockedBetStatus(p.state)) {
+    showToast("Bet locked — cannot cancel");
     return;
   }
   placeBet(p);
 }
 
 function toggleAuto(p) {
+  if (controllerMode) {
+    __postParent({ type: "rsg_crash_cmd", cmd: "toggleAuto", panelId: p.n });
+    return;
+  }
   const next = !p.auto;
-  // Strict 1-bet-per-round: enable auto-bet on at most 1 panel at a time
   if (next) {
     for (const other of panels) {
       if (other.n !== p.n) other.auto = false;
@@ -715,7 +954,12 @@ function toggleAuto(p) {
     placeBet(p);
   }
 }
+
 function toggleAutoCash(p) {
+  if (controllerMode) {
+    __postParent({ type: "rsg_crash_cmd", cmd: "toggleAutoCash", panelId: p.n });
+    return;
+  }
   if (!canEditPanelControls(p)) {
     showToast(hasBetThisRound() ? "Auto collect locked for this round" : "Wait for next round");
     return;
@@ -723,15 +967,29 @@ function toggleAutoCash(p) {
   p.acOn = !p.acOn;
   __sfx("play", "U6");
 }
-function stepAutoCash(p) {
+
+function stepAutoCash(p, dir = 1) {
+  if (controllerMode) {
+    __postParent({ type: "rsg_crash_cmd", cmd: "stepAutoCash", panelId: p.n, dir: dir < 0 ? -1 : 1 });
+    return;
+  }
   if (!canEditPanelControls(p)) {
     showToast(hasBetThisRound() ? "Auto collect locked for this round" : "Wait for next round");
     return;
   }
-  p.acAt = AC_STEPS[(AC_STEPS.indexOf(p.acAt) + 1) % AC_STEPS.length];
+  const stepDir = dir < 0 ? -1 : 1;
+  let curIdx = AC_STEPS.indexOf(p.acAt);
+  if (curIdx === -1) curIdx = AC_STEPS.indexOf(2);
+  const nextIdx = (curIdx + stepDir + AC_STEPS.length) % AC_STEPS.length;
+  p.acAt = AC_STEPS[nextIdx];
   __sfx("play", "U6");
 }
+
 function adjust(p, how) {
+  if (controllerMode) {
+    __postParent({ type: "rsg_crash_cmd", cmd: "adjust", panelId: p.n, how });
+    return;
+  }
   if (!canEditPanelControls(p)) return;
   __sfx("play", "U5");
   const idx = BET_STEPS.findIndex((s) => s >= p.bet);
@@ -749,11 +1007,18 @@ function adjust(p, how) {
 function update(dt) {
   time += dt; pt += dt;
 
-  // Fallback heartbeat sync if WS hasn't pushed recently
   const nowMs = Date.now();
-  const staleMs = phase === "fly" ? 450 : 1000;
-  if (nowMs - lastServerStateAt > staleMs && !stateSyncInFlight) {
-    fetchGlobalState(false);
+  if (!controllerMode) {
+    if (actionInFlight && actionStartedAt > 0 && nowMs - actionStartedAt > 11000) {
+      actionInFlight = false;
+      actionStartedAt = 0;
+      for (const p of panels) p.busy = false;
+    }
+    const staleMs = phase === "fly" ? 450 : 1000;
+    if (nowMs - lastServerStateAt > staleMs && !stateSyncInFlight) {
+      fetchGlobalState(false);
+    }
+    reconnecting = lastServerStateAt > 0 && nowMs - lastServerStateAt > 4500;
   }
 
   if (phase === "wait" || phase === "launch") {
@@ -764,8 +1029,7 @@ function update(dt) {
   let ground = 0;
   if (phase === "wait") {
     pt = Math.min(WAIT_SEC, pt);
-    // Strict 1-bet-per-round auto-bet: fire ONLY during open wait phase on at most 1 panel
-    if (isBettingOpen() && !hasBetThisRound() && !actionInFlight && serverAutoBetFiredRound !== globalRoundId) {
+    if (!controllerMode && isBettingOpen() && !hasBetThisRound() && !actionInFlight && serverAutoBetFiredRound !== globalRoundId) {
       const autoPanel = panels.find((p) => p.auto && p.state === "idle" && !p.busy);
       if (autoPanel) {
         serverAutoBetFiredRound = globalRoundId;
@@ -784,9 +1048,12 @@ function update(dt) {
     pt = elapsed;
     mult = Math.min(MAX_MULT, Math.exp(GROWTH * elapsed));
 
-    for (const p of panels) {
-      if (p.state === "active" && !p.busy && p.acOn && mult >= p.acAt) {
-        cashout(p, p.acAt);
+    if (!controllerMode) {
+      for (const p of panels) {
+        if (p.state === "active" && !p.busy && !actionInFlight && p.acOn && mult >= p.acAt + 0.15 && nowMs - lastAutoFallbackAt > 1200) {
+          lastAutoFallbackAt = nowMs;
+          cashout(p, p.acAt);
+        }
       }
     }
     if (__sfxMile < __SFX_MILES.length && mult >= __SFX_MILES[__sfxMile]) {
@@ -923,7 +1190,6 @@ function drawScene() {
   f.globalCompositeOperation = "source-over";
 }
 
-// Compact translucent glass feed along upper-left edge of playfield (real bettors only)
 function truncName(ctx, str, maxW) {
   const s = String(str || "Player").trim() || "Player";
   if (ctx.measureText(s).width <= maxW) return s;
@@ -934,20 +1200,17 @@ function truncName(ctx, str, maxW) {
   return out + "…";
 }
 
+// Live bettors glass list in upper-left corner of playfield
 function drawLiveBets() {
   if (!liveBets.length) return;
-  const maxShow = MOB ? 5 : 5;
-  const cardW = MOB ? 286 : 276;
-  const rowH = MOB ? 42 : 34;
+  const maxShow = 5;
+  const cardW = MOB ? 286 : 264;
+  const rowH = MOB ? 42 : 36;
   const gap = MOB ? 7 : 6;
   const x0 = SF.x + (MOB ? 16 : 18);
   const y0 = SF.y + (MOB ? 16 : 16);
-  const padX = MOB ? 12 : 10;
-  const fsName = MOB ? 22 : 17;
-  const fsAmt = MOB ? 21 : 16;
-  const fsTag = MOB ? 19 : 15;
   const b = __bridge();
-  const myUid = b && b.getUserId ? b.getUserId() : 0;
+  const myUid = engineUserId || (b && b.getUserId ? b.getUserId() : 0);
 
   g.save();
   g.globalAlpha = popup ? 0.72 : 0.94;
@@ -955,12 +1218,17 @@ function drawLiveBets() {
   for (let i = 0; i < shown.length; i++) {
     const item = shown[i];
     const y = y0 + i * (rowH + gap);
-    const isMe = Boolean(myUid && Number(item.userId) === myUid);
+    const isMe = Boolean(item.isPendingLocal || (myUid && Number(item.userId) === myUid));
     const isCashed = item.status === "cashed";
     const isCrashed = item.status === "crashed";
+    const isQueuedNext = Boolean(item.queuedNext || (isLockedBetStatus(item.status) && Number(item.roundId) > globalRoundId));
 
-    // Card shell
-    g.fillStyle = isCashed ? "rgba(10, 32, 36, 0.68)" : isCrashed ? "rgba(32, 12, 24, 0.60)" : "rgba(10, 9, 26, 0.62)";
+    // Card background & border
+    g.fillStyle = isCashed
+      ? "rgba(10, 32, 36, 0.68)"
+      : isCrashed
+        ? "rgba(32, 12, 24, 0.60)"
+        : "rgba(10, 9, 26, 0.62)";
     g.strokeStyle = isCashed
       ? "rgba(45, 245, 175, 0.58)"
       : isCrashed
@@ -968,56 +1236,59 @@ function drawLiveBets() {
         : isMe
           ? "rgba(255, 216, 58, 0.65)"
           : "rgba(0, 232, 255, 0.34)";
-    g.lineWidth = isMe ? 2 : 1.5;
+    g.lineWidth = isMe ? 2 : 1.4;
     g.beginPath();
     g.roundRect(x0, y, cardW, rowH, MOB ? 11 : 9);
     g.fill();
     g.stroke();
 
-    // Accent bar on left
-    const dotColor = isCashed ? "#35F5AC" : isCrashed ? "#FF3A5C" : isMe ? "#FFD83A" : "#00E8FF";
-    g.fillStyle = dotColor;
+    // 1. Status dot (radius 4.2px)
+    const dotX = x0 + (MOB ? 15 : 13);
+    const dotY = y + rowH / 2;
+    g.fillStyle = isMe ? "#FFD83A" : isCashed ? "#35F5AC" : isCrashed ? "#FF3A5C" : "#00E8FF";
     g.beginPath();
-    g.arc(x0 + padX + 3, y + rowH / 2, MOB ? 4.2 : 3.5, 0, Math.PI * 2);
+    g.arc(dotX, dotY, MOB ? 4.2 : 3.6, 0, Math.PI * 2);
     g.fill();
 
-    // Optional right-side multiplier tag if cashed
-    let rightEdge = x0 + cardW - padX;
-    if (isCashed && item.cashoutMult) {
-      const mTxt = Number(item.cashoutMult).toFixed(2) + "x";
-      g.font = `700 ${fsTag}px RajB, Arial, sans-serif`;
-      const mW = g.measureText(mTxt).width + (MOB ? 14 : 11);
-      const mH = MOB ? 26 : 22;
+    // 4. Right pill ONLY if cashed or queued for next round
+    let rightEdge = x0 + cardW - (MOB ? 10 : 8);
+    if ((isCashed && item.cashoutMult) || isQueuedNext) {
+      const tagTxt = isCashed ? `${Number(item.cashoutMult).toFixed(2)}x` : "NEXT";
+      const tagBg = isCashed ? "rgba(53, 245, 172, 0.2)" : "rgba(255, 216, 58, 0.18)";
+      const tagFg = isCashed ? "#4BFFB8" : "#FFE06B";
+      g.font = `700 ${MOB ? 16 : 13}px RajB, Arial, sans-serif`;
+      const mW = g.measureText(tagTxt).width + (MOB ? 12 : 10);
+      const mH = MOB ? 26 : 20;
       const mx = rightEdge - mW;
       const my = y + (rowH - mH) / 2;
-      g.fillStyle = "rgba(53, 245, 172, 0.2)";
+      g.fillStyle = tagBg;
       g.beginPath();
       g.roundRect(mx, my, mW, mH, 6);
       g.fill();
-      g.fillStyle = "#4BFFB8";
+      g.fillStyle = tagFg;
       g.textAlign = "center";
       g.textBaseline = "middle";
-      g.fillText(mTxt, mx + mW / 2, y + rowH / 2 + 1);
+      g.fillText(tagTxt, mx + mW / 2, dotY + 1);
       rightEdge = mx - (MOB ? 8 : 6);
     }
 
-    // Bet amount
+    // 3. Bet amount
     const amtTxt = fmtShort(item.betAmount);
-    g.font = `700 ${fsAmt}px RajS, Arial, sans-serif`;
+    g.font = `700 ${MOB ? 21 : 15}px RajS, Arial, sans-serif`;
     const amtW = g.measureText(amtTxt).width;
     g.fillStyle = isCashed ? "#B8FFE4" : isCrashed ? "#FF9AAA" : "#9EE8FF";
     g.textAlign = "right";
     g.textBaseline = "middle";
-    g.fillText(amtTxt, rightEdge, y + rowH / 2 + 1);
+    g.fillText(amtTxt, rightEdge, dotY + 1);
 
-    // Player name (truncated cleanly before amount)
-    const nameX = x0 + padX + (MOB ? 14 : 11);
-    const maxNameW = Math.max(40, rightEdge - amtW - nameX - (MOB ? 10 : 8));
-    g.font = `700 ${fsName}px RajB, Arial, sans-serif`;
+    // 2. Player name
+    const nameX = x0 + (MOB ? 26 : 22);
+    const maxNameW = Math.max(40, rightEdge - amtW - nameX - (MOB ? 8 : 6));
+    g.font = `700 ${MOB ? 22 : 16}px RajB, Arial, sans-serif`;
     g.fillStyle = isMe ? "#FFD83A" : "#EEF3FF";
     g.textAlign = "left";
     g.textBaseline = "middle";
-    g.fillText(truncName(g, item.userName, maxNameW), nameX, y + rowH / 2 + 1);
+    g.fillText(truncName(g, item.userName, maxNameW), nameX, dotY + 1);
   }
 
   if (totalBetsCount > maxShow) {
@@ -1043,7 +1314,103 @@ function drawLiveBets() {
 
 const HIST_WIN = "#00E8FF", HIST_LOSE = "#FF3A5C", HIST_DX = MOB ? 34 : 0;
 const SDY = MOB ? L.mult_fly.y - L.crash_val.y : 0;
+// In hud.png, icons sit at HUDI.x (Speaker), +HSTEP (i), +2*HSTEP (=).
+// The two drawImage copies shift Speaker & i right by HSTEP, placing Speaker at HUDI.x+HSTEP and i at HUDI.x+2*HSTEP.
 const HUDI = MOB ? { x: 818, y: 30, s: 64 } : { x: 1704, y: 10, s: 56 }, HSTEP = HUDI.s + 10;
+const HUD_MUTE_X = HUDI.x + HSTEP;
+const HUD_HOW_X = HUDI.x + 2 * HSTEP;
+
+function drawHistoryModal() {
+  if (!historyModalOpen) return;
+  const mw = MOB ? 920 : 1040;
+  const mh = MOB ? 760 : 620;
+  const mx = (CW - mw) / 2;
+  const my = (CH - mh) / 2;
+  const rows = fullHistory.slice().reverse().slice(0, 20);
+
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = "rgba(6, 5, 16, 0.78)";
+  g.fillRect(0, 0, CW, CH);
+
+  // Modal container
+  g.fillStyle = "rgba(15, 12, 36, 0.96)";
+  g.strokeStyle = "rgba(0, 232, 255, 0.55)";
+  g.lineWidth = MOB ? 3 : 2;
+  g.beginPath();
+  g.roundRect(mx, my, mw, mh, MOB ? 28 : 20);
+  g.fill();
+  g.stroke();
+
+  // Header
+  g.fillStyle = "#00E8FF";
+  g.font = `700 ${MOB ? 42 : 32}px RajB, Arial, sans-serif`;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText("ROUND HISTORY", CW / 2, my + (MOB ? 56 : 46));
+
+  g.strokeStyle = "rgba(255, 255, 255, 0.12)";
+  g.lineWidth = 1.5;
+  g.beginPath();
+  g.moveTo(mx + 32, my + (MOB ? 94 : 78));
+  g.lineTo(mx + mw - 32, my + (MOB ? 94 : 78));
+  g.stroke();
+
+  // 4-column grid of last 20 rounds
+  const cols = 4;
+  const padX = MOB ? 36 : 34;
+  const gapX = MOB ? 18 : 16;
+  const gapY = MOB ? 18 : 14;
+  const cellW = (mw - padX * 2 - gapX * (cols - 1)) / cols;
+  const cellH = MOB ? 96 : 78;
+  const startY = my + (MOB ? 124 : 102);
+
+  if (rows.length === 0) {
+    g.fillStyle = "#96A5D7";
+    g.font = `600 ${MOB ? 30 : 22}px RajS, Arial, sans-serif`;
+    g.fillText("No completed rounds yet", CW / 2, my + mh / 2);
+  } else {
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const cx = mx + padX + col * (cellW + gapX);
+      const cy = startY + row * (cellH + gapY);
+      const isWin = r.m >= 2.0;
+
+      g.fillStyle = r.wonBet
+        ? "rgba(42, 34, 14, 0.72)"
+        : isWin
+          ? "rgba(8, 36, 48, 0.65)"
+          : "rgba(44, 14, 28, 0.62)";
+      g.strokeStyle = r.wonBet
+        ? "#FFD83A"
+        : isWin
+          ? "rgba(0, 232, 255, 0.45)"
+          : "rgba(255, 58, 92, 0.45)";
+      g.lineWidth = r.wonBet ? 2.5 : 1.5;
+      g.beginPath();
+      g.roundRect(cx, cy, cellW, cellH, MOB ? 14 : 10);
+      g.fill();
+      g.stroke();
+
+      g.fillStyle = isWin ? "#00E8FF" : "#FF3A5C";
+      g.font = `700 ${MOB ? 34 : 26}px RajB, Arial, sans-serif`;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillText(`${r.m.toFixed(2)}x`, cx + cellW / 2, cy + cellH * 0.42);
+
+      g.fillStyle = r.wonBet ? "#FFD83A" : "#96A5D7";
+      g.font = `600 ${MOB ? 20 : 15}px RajS, Arial, sans-serif`;
+      g.fillText(r.roundId > 0 ? `#${r.roundId}${r.wonBet ? " ★" : ""}` : "—", cx + cellW / 2, cy + cellH * 0.76);
+    }
+  }
+
+  g.fillStyle = "rgba(184, 196, 236, 0.75)";
+  g.font = `600 ${MOB ? 24 : 18}px RajS, Arial, sans-serif`;
+  g.fillText("TAP ANYWHERE TO CLOSE", CW / 2, my + mh - (MOB ? 36 : 30));
+  g.restore();
+}
 
 function drawUI() {
   ui("hud");
@@ -1051,6 +1418,18 @@ function drawUI() {
   g.drawImage(cv, HUDI.x - 4, HUDI.y - 6, 2 * HSTEP, HUDI.s + 12, HUDI.x - 4 + HSTEP, HUDI.y - 6, 2 * HSTEP, HUDI.s + 12);
   g.drawImage(cv, HUDI.x - 8, HUDI.y - 6, 2, HUDI.s + 12, HUDI.x - 6, HUDI.y - 6, HSTEP + 2, HUDI.s + 12);
   g.restore();
+  if (sfxMuted) {
+    // Visual slash over Speaker HUD icon when muted (positioned over shifted Speaker icon)
+    g.save();
+    g.strokeStyle = "#FF3A5C";
+    g.lineWidth = MOB ? 5 : 4;
+    g.lineCap = "round";
+    g.beginPath();
+    g.moveTo(HUD_MUTE_X + 12, HUDI.y + 12);
+    g.lineTo(HUD_MUTE_X + HUDI.s - 12, HUDI.y + HUDI.s - 12);
+    g.stroke();
+    g.restore();
+  }
   text("balance", fmt(balance) + " PTS", MOB ? { maxW: 360 } : { align: "left", maxW: 280 });
 
   for (let s = 0; s < NCHIP; s++) {
@@ -1076,17 +1455,20 @@ function drawUI() {
     text("chip" + (s + 1) + "_lbl", h.m.toFixed(2) + "x", { color: h.win ? HIST_WIN : HIST_LOSE, alpha: a, dx: HIST_DX, maxW: 96 });
   });
 
-  if (phase === "wait" || phase === "launch") {
+  if (phase === "wait") {
     const remSec = getWaitRemainingSec();
-    const waitLabel = phase === "wait"
-      ? `WAITING FOR NEXT ROUND · ${Math.ceil(remSec)}s`
-      : "LAUNCHING...";
-    text("wait_cap", waitLabel, { dy: SDY, color: "#E8F0FF", maxW: MOB ? 640 : 540 });
+    text("wait_cap", `NEXT ROUND IN ${Math.ceil(remSec)}s`, { dy: SDY, color: "#E8F0FF", maxW: MOB ? 640 : 540 });
     ui("track", 0, SDY);
     const fl = U.fill;
-    const elapsedPrep = phase === "wait"
-      ? clamp(WAIT_SEC - remSec, 0, WAIT_SEC)
-      : WAIT_SEC + clamp(pt, 0, LAUNCH_SEC);
+    const elapsedPrep = clamp(WAIT_SEC - remSec, 0, WAIT_SEC);
+    const k = clamp(elapsedPrep / TOTAL_PREP_SEC, 0, 1);
+    const full = U.track.w;
+    if (IMG.ui_fill && k > 0) g.drawImage(IMG.ui_fill, 0, 0, Math.min(IMG.ui_fill.width, fl.w), fl.h, fl.x, fl.y + SDY, full * k, fl.h);
+  } else if (phase === "launch") {
+    text("wait_cap", "LAUNCHING ROUND...", { dy: SDY, color: "#00E8FF", maxW: MOB ? 640 : 540 });
+    ui("track", 0, SDY);
+    const fl = U.fill;
+    const elapsedPrep = WAIT_SEC + clamp(pt, 0, LAUNCH_SEC);
     const k = clamp(elapsedPrep / TOTAL_PREP_SEC, 0, 1);
     const full = U.track.w;
     if (IMG.ui_fill && k > 0) g.drawImage(IMG.ui_fill, 0, 0, Math.min(IMG.ui_fill.width, fl.w), fl.h, fl.x, fl.y + SDY, full * k, fl.h);
@@ -1097,6 +1479,22 @@ function drawUI() {
     text("crash_val", mult.toFixed(2) + "x", { dy: SDY });
   }
 
+  // Reconnecting banner when connection stalls > 4.5s
+  if (reconnecting || (!controllerMode && lastServerStateAt > 0 && Date.now() - lastServerStateAt > 4500)) {
+    g.save();
+    const bw = MOB ? 320 : 240, bh = MOB ? 46 : 36;
+    const bx = (CW - bw) / 2, by = SF.y + (MOB ? 18 : 14);
+    g.fillStyle = "rgba(36, 12, 24, 0.88)";
+    g.strokeStyle = "rgba(255, 58, 92, 0.72)";
+    g.lineWidth = 2;
+    g.beginPath(); g.roundRect(bx, by, bw, bh, 12); g.fill(); g.stroke();
+    g.fillStyle = "#FFD83A";
+    g.font = `700 ${MOB ? 24 : 18}px RajB, Arial, sans-serif`;
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText("Reconnecting...", CW / 2, by + bh / 2 + 1);
+    g.restore();
+  }
+
   ui("panel1"); ui("panel2");
   const roundHasBet = hasBetThisRound();
   const waitOpen = isBettingOpen();
@@ -1105,45 +1503,45 @@ function drawUI() {
     if (p.auto) ui("auto_on", p.n === 1 ? 0 : L.p2_auto.x - L.p1_auto.x, p.n === 1 ? 0 : L.p2_auto.y - L.p1_auto.y);
     if (p.acOn) ui("ac_on", p.n === 1 ? 0 : L.p2_acs.x - L.p1_acs.x, p.n === 1 ? 0 : L.p2_acs.y - L.p1_acs.y);
     text(pre + "bet_val", fmt(p.bet), { maxW: MOB ? 240 : 160 });
+
     if (p.state === "idle") {
       const blocked = !waitOpen || roundHasBet;
       g.save();
-      if (blocked) g.globalAlpha = 0.58;
+      if (blocked) g.globalAlpha = 0.48;
       ui("btn_bet", dx);
-      if (!roundHasBet && waitOpen) {
-        text(pre + "bet_lbl", "PLAY");
-        text(pre + "bet_sub", fmt(p.bet) + " PTS", { maxW: MOB ? 360 : 220 });
-      } else if (myRoundBet && myRoundBet.roundId === globalRoundId && myRoundBet.status === "cashed" && Number(myRoundBet.panelId) === p.n) {
+      if (myRoundBet && myRoundBet.roundId === globalRoundId && myRoundBet.status === "cashed" && Number(myRoundBet.panelId) === p.n) {
         const profitVal = Math.max(0, (Number(myRoundBet.winAmount) || 0) - (Number(myRoundBet.betAmount) || 0));
         text(pre + "bet_lbl", "COLLECTED", { maxW: MOB ? 360 : 220 });
         text(pre + "bet_sub", "+" + fmt(profitVal) + " PTS", { maxW: MOB ? 360 : 220 });
-      } else if (roundHasBet) {
-        text(pre + "bet_lbl", "WAIT", { maxW: MOB ? 360 : 220 });
-        text(pre + "bet_sub", "1 bet per round", { maxW: MOB ? 360 : 220 });
       } else {
-        text(pre + "bet_lbl", "WAIT", { maxW: MOB ? 360 : 220 });
-        text(pre + "bet_sub", "betting closed", { maxW: MOB ? 360 : 220 });
+        text(pre + "bet_lbl", "PLAY");
+        text(pre + "bet_sub", fmt(p.bet) + " PTS", { maxW: MOB ? 360 : 220 });
       }
       g.restore();
-    } else if (p.state === "queued") {
-      const canCancel = waitOpen && p.betRoundId === globalRoundId;
-      g.save();
-      if (!canCancel) g.globalAlpha = 0.72;
+    } else if (isLockedBetStatus(p.state)) {
       ui("btn_cancel", dx);
-      if (canCancel) {
-        text(pre + "cancel_lbl", "CANCEL");
-        text(pre + "cancel_sub", `locked in ${Math.ceil(getWaitRemainingSec())}s`, { maxW: MOB ? 360 : 220 });
-      } else {
-        text(pre + "cancel_lbl", "LOCKED");
-        text(pre + "cancel_sub", "launching...", { maxW: MOB ? 360 : 220 });
-      }
-      g.restore();
+      text(pre + "cancel_lbl", "LOCKED");
+      text(pre + "cancel_sub", `BET LOCKED • ${fmt(p.stake)} PTS`, { color: "#FFE88A", maxW: MOB ? 380 : 230 });
     } else {
       ui("btn_cashout", dx);
       text(pre + "cashout_lbl", "COLLECT");
       text(pre + "cashout_sub", fmt(p.stake * (phase === "fly" ? mult : 1)) + " PTS", { maxW: MOB ? 360 : 220 });
     }
-    text(pre + "acv", p.acAt.toFixed(2) + "x");
+
+    // Auto Collect value + ‹ / › step cues inside acf
+    const acf = L[pre + "acf"];
+    if (acf) {
+      g.save();
+      g.fillStyle = "rgba(150, 165, 215, 0.78)";
+      g.font = `700 ${MOB ? 24 : 18}px RajB, Arial, sans-serif`;
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      const cy = acf.y + acf.h / 2;
+      g.fillText("‹", acf.x + (MOB ? 12 : 10), cy);
+      g.fillText("›", acf.x + acf.w - (MOB ? 12 : 10), cy);
+      g.restore();
+    }
+    text(pre + "acv", p.acAt.toFixed(2) + "x", { maxW: MOB ? 68 : 66 });
   }
 
   if (popup) {
@@ -1174,6 +1572,8 @@ function drawUI() {
     g.fillText(toastState.msg, CW / 2, ty + th / 2 + 1, tw - 32);
     g.restore();
   }
+
+  drawHistoryModal();
 }
 
 function render() {
@@ -1197,51 +1597,133 @@ function frame(now) {
 }
 
 // ------------------------------------------------------------------ input
+const padBox = (b, pad = 10) => (b ? { x: b.x - pad, y: b.y - pad, w: b.w + pad * 2, h: b.h + pad * 2 } : null);
 const HIT = [];
 for (const n of [1, 2]) {
   HIT.push([L["p" + n + "_main"], () => pressMain(panels[n - 1])]);
-  HIT.push([L["p" + n + "_auto"], () => toggleAuto(panels[n - 1])]);
+  HIT.push([padBox(L["p" + n + "_auto"], 10), () => toggleAuto(panels[n - 1])]);
   const sw = L["p" + n + "_acs"], vf = L["p" + n + "_acf"];
-  HIT.push([{ x: sw.x, y: sw.y, w: Math.max(sw.w, vf.x - sw.x - 8), h: sw.h }, () => toggleAutoCash(panels[n - 1])]);
-  HIT.push([vf, () => stepAutoCash(panels[n - 1])]);
-  for (const k of ["minus", "plus", "min", "half", "dbl", "max"]) HIT.push([L["p" + n + "_" + k], () => adjust(panels[n - 1], k)]);
+  HIT.push([padBox({ x: sw.x, y: sw.y, w: Math.max(sw.w, vf.x - sw.x - 10), h: sw.h }, 10), () => toggleAutoCash(panels[n - 1])]);
+  // Split acf box cleanly into left half (dir: -1) and right half (dir: +1)
+  HIT.push([padBox({ x: vf.x, y: vf.y, w: vf.w / 2, h: vf.h }, 6), () => stepAutoCash(panels[n - 1], -1)]);
+  HIT.push([padBox({ x: vf.x + vf.w / 2, y: vf.y, w: vf.w / 2, h: vf.h }, 6), () => stepAutoCash(panels[n - 1], 1)]);
+  for (const k of ["minus", "plus", "min", "half", "dbl", "max"]) {
+    HIT.push([padBox(L["p" + n + "_" + k], 8), () => adjust(panels[n - 1], k)]);
+  }
 }
+
+// Top HUD Speaker (mute toggle) + "?" (how-to-play sheet) aligned with shifted icons
+HIT.push([padBox({ x: HUD_MUTE_X, y: HUDI.y, w: HUDI.s, h: HUDI.s }, 12), () => {
+  sfxMuted = !sfxMuted;
+  try { localStorage.setItem("rsg_crash_muted", sfxMuted ? "1" : "0"); } catch (e) {}
+  try {
+    const s = window.RSGSFX || (window.parent !== window && window.parent.RSGSFX);
+    if (s && s.unlock) s.unlock();
+    if (s && s.setMuted) s.setMuted(sfxMuted);
+    if (s && s.loop) s.loop("C3", !sfxMuted && phase === "fly");
+  } catch (e) {}
+  if (!sfxMuted) __sfx("play", "U6");
+  showToast(sfxMuted ? "Sound muted" : "Sound on");
+}]);
+HIT.push([padBox({ x: HUD_HOW_X, y: HUDI.y, w: HUDI.s, h: HUDI.s }, 12), () => {
+  __sfx("play", "U6");
+  __postParent({ rsg: "how" });
+}]);
+
+// Clicking anywhere along the top 8/6 chips strip opens the in-canvas ROUND HISTORY modal
+const chipsRowBox = MOB
+  ? { x: 32, y: 126, w: 948, h: 80 }
+  : { x: 566, y: 92, w: 724, h: 64 };
+HIT.push([chipsRowBox, () => {
+  __sfx("play", "U6");
+  historyModalOpen = true;
+}]);
+
 function toCanvas(e) {
   const r = cv.getBoundingClientRect();
   if (!r.width || !r.height) return [-1, -1];
-  return [(e.clientX - r.left) * (CW / r.width), (e.clientY - r.top) * (CH / r.height)];
+  const src = (e.changedTouches && e.changedTouches[0]) || (e.touches && e.touches[0]) || e;
+  return [(src.clientX - r.left) * (CW / r.width), (src.clientY - r.top) * (CH / r.height)];
 }
-HIT.push([{ x: HUDI.x + 2 * HSTEP, y: HUDI.y, w: HUDI.s, h: HUDI.s }, () => { if (window.parent !== window) window.parent.postMessage({ rsg: 'how' }, '*'); }]);
 const hitAt = ([x, y]) => HIT.find(([b]) => b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-let lastPointerDownAt = 0, lastHitAt = 0, lastHitRef = null;
-function handleCanvasTap(e) {
+
+let lastTouchInputAt = 0, lastHitAt = 0, lastHitRef = null;
+function handleCanvasInput(e) {
+  __sfx("unlock");
   const now = performance.now();
-  // Suppress synthetic click emitted right after pointerdown on Android WebView / mobile Safari
-  if (e.type === "click" && now - lastPointerDownAt < 500) return;
-  if (e.type === "pointerdown") {
-    if (e.pointerType === "mouse" && e.button !== 0) return;
-    lastPointerDownAt = now;
+  if (e.type === "touchstart") {
+    if (e.cancelable) e.preventDefault();
+    lastTouchInputAt = now;
+  } else if (e.type === "pointerdown") {
+    if (e.pointerType !== "mouse") {
+      if (e.cancelable) e.preventDefault();
+      lastTouchInputAt = now;
+    } else if (now - lastTouchInputAt < 350) {
+      return;
+    }
+  } else if (e.type === "click") {
+    if (now - lastTouchInputAt < 350) return;
   }
+
+  if (historyModalOpen) {
+    if (now - lastHitAt < 180) return;
+    lastHitAt = now;
+    historyModalOpen = false;
+    __sfx("play", "U6");
+    return;
+  }
+
   const h = hitAt(toCanvas(e));
   if (!h) return;
-  if (h === lastHitRef && now - lastHitAt < 120) return;
+  if (h === lastHitRef && now - lastHitAt < 220) return;
   lastHitRef = h;
   lastHitAt = now;
   h[1]();
 }
-cv.addEventListener("pointerdown", (e) => {
-  if (e.cancelable) e.preventDefault();
-  handleCanvasTap(e);
+cv.addEventListener("pointerdown", handleCanvasInput, { passive: false });
+cv.addEventListener("touchstart", handleCanvasInput, { passive: false });
+cv.addEventListener("click", handleCanvasInput);
+cv.addEventListener("pointermove", (e) => {
+  cv.style.cursor = historyModalOpen || hitAt(toCanvas(e)) ? "pointer" : "default";
 });
-cv.addEventListener("click", handleCanvasTap);
-cv.addEventListener("pointermove", (e) => { cv.style.cursor = hitAt(toCanvas(e)) ? "pointer" : "default"; });
-addEventListener("keydown", (e) => { if (e.code === "Space") { e.preventDefault(); pressMain(panels[0]); } });
-window.addEventListener("online", () => { fetchGlobalState(true); });
+addEventListener("keydown", (e) => {
+  if (e.code === "Escape" && historyModalOpen) { historyModalOpen = false; return; }
+  if (e.code === "Space") { e.preventDefault(); if (!historyModalOpen) pressMain(panels[0]); }
+});
+
+// Listen for Headless CrashGameEngine snapshots from parent React modal
+window.addEventListener("message", (ev) => {
+  if (
+    ev.origin &&
+    window.location.origin &&
+    window.location.origin !== "null" &&
+    ev.origin !== window.location.origin
+  ) {
+    return;
+  }
+  const d = ev.data;
+  if (!d || typeof d !== "object") return;
+  if (d.type === "rsg_crash_engine_state" && d.snapshot) {
+    applyEngineSnapshot(d.snapshot);
+  }
+});
+
+window.addEventListener("online", () => {
+  if (controllerMode) __postParent({ type: "rsg_crash_cmd", cmd: "refresh" });
+  else fetchGlobalState(true);
+});
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) fetchGlobalState(true);
+  if (document.hidden) {
+    __sfx("stopLoops");
+  } else {
+    if (!sfxMuted && phase === "fly") __sfx("loop", "C3", true);
+    if (controllerMode) __postParent({ type: "rsg_crash_cmd", cmd: "refresh" });
+    else fetchGlobalState(true);
+  }
 });
 
 // ------------------------------------------------------------------ boot
+__sfx("setMuted", sfxMuted);
 requestAnimationFrame(frame);
 
 Promise.all(FONTS.map(([fam, url]) => new FontFace(fam, `url(${url})`).load().then((ff) => document.fonts.add(ff)).catch(() => {}))).then(() => {
@@ -1261,11 +1743,21 @@ load("bg_back", S.bg_back.f).then(() => {
 (async () => {
   const b = __bridge();
   if (!b) return;
-  b.onBalance((val) => { balance = val; balanceLoaded = true; syncDefaultBets(); });
-  b.onCrashEvent((st) => { applyServerState(st); });
-  b.onAuth(() => { fetchGlobalState(true); });
-  fetchGlobalState(false);
+  b.onBalance((val) => {
+    if (controllerMode) return;
+    balance = val; balanceLoaded = true; syncDefaultBets();
+  });
+  b.onCrashEvent((st) => {
+    if (controllerMode) return;
+    applyServerState(st);
+  });
+  b.onAuth(() => {
+    if (!controllerMode) fetchGlobalState(true);
+  });
+  if (!controllerMode) fetchGlobalState(false);
   await b.ready();
-  if (b.isBalanceReady()) { balance = b.getBalance(); balanceLoaded = true; syncDefaultBets(); }
-  fetchGlobalState(true);
+  if (!controllerMode) {
+    if (b.isBalanceReady()) { balance = b.getBalance(); balanceLoaded = true; syncDefaultBets(); }
+    fetchGlobalState(true);
+  }
 })();
