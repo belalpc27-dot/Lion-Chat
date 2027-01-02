@@ -14,3 +14,4 @@ data/*.sqlite-wal
 data/*.sqlite-shm
 *.tmp
 uploads/
+.env
