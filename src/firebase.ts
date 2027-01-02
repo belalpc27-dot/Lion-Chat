@@ -1198,6 +1198,10 @@ export async function promptGoogleOneTapInPlace(
   const gsiId = (window as any)?.google?.accounts?.id;
   if (!loaded || !gsiId) return () => {};
 
+  // FedCM allows only one navigator.credentials.get at a time; skip if a prompt is live
+  if ((promptGoogleOneTapInPlace as any)._active) return () => {};
+  (promptGoogleOneTapInPlace as any)._active = true;
+
   let cancelled = false;
   const supportsFedCm = typeof (window as any).IdentityCredential !== 'undefined';
   try {
@@ -1223,6 +1227,7 @@ export async function promptGoogleOneTapInPlace(
 
   return () => {
     cancelled = true;
+    (promptGoogleOneTapInPlace as any)._active = false;
     try {
       gsiId.cancel?.();
     } catch {}
