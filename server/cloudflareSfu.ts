@@ -14,6 +14,11 @@ export const CF_SFU_FREE_LIMIT_BYTES = 1000 * 1024 * 1024 * 1024;
 export const CF_SFU_PRE_LIMIT_BYTES = 850 * 1024 * 1024 * 1024;
 export const CF_SFU_FALLBACK_THRESHOLD_BYTES = 900 * 1024 * 1024 * 1024;
 
+// Failover damping: require repeated SFU failures within this window before flipping
+// a room to the WebSocket fallback, so one transient hiccup doesn't kill room audio.
+const CF_FAILOVER_WINDOW_MS = 30_000;
+const CF_FAILOVER_MIN_FAILURES = 3;
+
 // Conservative audio egress estimate per active remote subscriber pull:
 // ~24kbps Opus + RTP/SRTP/UDP/DTLS overhead ~= 34.5kbps (~4,312 bytes/sec)
 export const ESTIMATED_BYTES_PER_PULL_SEC = 4312;
@@ -486,13 +491,38 @@ export class CloudflareSfuManager {
 
     const existing = this.roomModes.get(rId);
     const alreadyFallback = existing?.mode === 'websocket';
+
+    // Damping: a single transient CF error must NOT flip the whole room to fallback
+    // (that is what made audio "vanish then reappear"). Only fail over when failures
+    // keep piling up within a short window. Quota/billing errors stay immediate.
+    const isImmediate = /quota|billing|payment/i.test(reason);
+    if (!alreadyFallback && !isImmediate) {
+      const priorCount = existing && nowMs - existing.updatedAt <= CF_FAILOVER_WINDOW_MS
+        ? existing.failureCount
+        : 0;
+      if (priorCount + 1 < CF_FAILOVER_MIN_FAILURES) {
+        const damped: RoomSfuState = {
+          roomId: rId,
+          mode: 'cloudflare',
+          version: existing?.version || 1,
+          reason,
+          updatedAt: nowMs,
+          failureCount: priorCount + 1,
+        };
+        this.roomModes.set(rId, damped);
+        return { ...damped };
+      }
+    }
+
     const next: RoomSfuState = {
       roomId: rId,
       mode: 'websocket',
       version: alreadyFallback ? existing!.version : (existing?.version || 1) + 1,
       reason,
       updatedAt: nowMs,
-      failureCount: (existing?.failureCount || 0) + 1,
+      failureCount: existing && nowMs - existing.updatedAt <= CF_FAILOVER_WINDOW_MS
+        ? (existing?.failureCount || 0) + 1
+        : 1,
     };
     this.roomModes.set(rId, next);
 
